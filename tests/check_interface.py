@@ -130,8 +130,7 @@ def episode(name, answers):
 
 if a.real_models:
     import fast_v3_er2 as F
-    from semcon.stack import load_models
-    models = load_models()
+    models = RR.load_models()
     ev = F.FastEverything(models["grounder"].sam, nx=32, ny=20)
 else:
     from types import SimpleNamespace

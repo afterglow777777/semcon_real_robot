@@ -37,6 +37,10 @@ DEEPSEEK_KEY_FILE = ""    # needed if a deepseek model is used
 BRAIN_MODEL = "gemini-3.8-flash"
 INSPECTOR_MODEL = "deepseek-flash"          # both as in the running evaluation (lp_84_ds_insp, pro2_48_ds_insp)
 
+# ------------------------------------------------------------------ TaskGeo
+TASKGEO_GPU = True        # taskgeo_gpu.py: the original's method computed on the GPU. False = the original planner
+TASKGEO_VOXEL = None      # m. None = all points. 0.0015 thins the cloud first: faster close to the object, but other grasps may win
+
 # ------------------------------------------------------------------ the running code, used unchanged (read only)
 ER2_DIR = "/home/xchenkp/semcon_er2_v3"
 CONSPACE = "/home/xchenkp/conspace"

@@ -1,6 +1,6 @@
 # SemCon 真机版（reBot B601-RS + gripper_cheap + D435i + D405）
 
-仿真评测里正在跑的闭环，换成真机硬件。上层一行没改，只换了最底下的 worker。
+仿真评测里正在跑的闭环，换成真机硬件。上层一行没改，换掉的是最底下的 worker，以及 TaskGeo 抓取的计算方式（改到 GPU 上算，方法不变）。
 
 ```
 run_real.py ── 主进程（GPU）
@@ -21,8 +21,10 @@ drivers.py ── 机械臂、夹爪、触觉、两个相机：接口留空，�
 | `planner.py` | 点云碰撞检测 + RRT-Connect，来自 `pure_rgbd_ctrl.py` |
 | `robot_model.py` | reBot 正运动学、雅可比、连杆凸包（数据来自项目的 USD，在 `assets/`） |
 | `run_real.py` | 入口，等于 `fast_v3_er2.main()` 跑一个 episode |
+| `taskgeo_gpu.py` | TaskGeo 抓取的 GPU 版，替换原版 `FastRGIPlanner`；`config.TASKGEO_GPU = False` 用回原版 |
 | `upper/` | 上层代码的原样副本（2026-12-16 从服务器取），不含权重和密钥 |
-| `tests/` | 用虚构硬件把上层闭环跑通，只检查接口 |
+| `tests/check_interface.py` | 用虚构硬件把上层闭环跑通，只检查接口 |
+| `tests/check_taskgeo.py` | 用拍过的图对比原版和 GPU 版：耗时、显存、第一名抓取是否相同 |
 
 ## 首次部署
 
@@ -64,6 +66,37 @@ python run_real.py --tag t01 --task "put the red cup on the plate"
 每次的汇总追加在 `runs/<tag>/episodes.jsonl`。
 
 每条命令只跑一个任务，每次都会重新加载 SAM 和 TaskGeo。
+
+## TaskGeo 的 GPU 版
+
+权重、64 个候选、公式、阈值、随机数都和原版一样，只是把逐个候选在 CPU 上算的部分改成在 GPU 上一起算。
+留在 CPU 的只有抽随机数（要保持原版的顺序）和上层传进来的约束判断。推、按用的指尖模式（`taskgeo_tip.py`）没有改。
+
+在服务器（RTX PRO 5000）上用评测存下的图测了 112 次抓取查询。SAM 和 TaskGeo 同时加载，卡上还有别的任务。
+图分 6 批，每批取中位数，下表是各批中位数的范围：
+
+| 图像 | 原版 | GPU 版 | GPU 版最慢一次 | 第一名抓取相同 |
+|---|---|---|---|---|
+| D435i 视角 1280×720 | 1.57–2.61 s | 0.17–0.22 s | 0.72 s | 55 / 56 |
+| 腕部近看 848×480 | 2.18–3.60 s | 0.20–0.43 s | 0.84 s | 55 / 56 |
+
+SAM 和 TaskGeo 一起，PyTorch 分配的显存峰值是 3.9 GB。程序启动后的第一次查询要多花约 1–2 s。
+
+**结果不是逐位相同。** 不同的 2 次里，两边前几名的分数都只差千分之几。剩下的差异有两个来源：
+
+- 从上往下的候选，按构造有一个点正好在指垫边缘上，算里还是算外由双精度的最后一位决定。只把原版的输入改动最后一位，它自己也会这样变，
+  只是次数少一些：同样 80 次查询，原版有 4 个候选换了档次，GPU 版有 12 个（共约两千个一档候选）。
+- 网络的单精度舍入不同，一档候选的分数差中位数是 3e-5。
+
+5070 上没有测过，到真机电脑上用自己拍的图跑一次：
+
+```
+python tests/check_taskgeo.py runs/t01/*/obs_s*.npz runs/t01/*/wrist_*look.npz
+```
+
+- RTX 50 系列需要 CUDA 12.8 或更新的 PyTorch（2.7 以上），旧版 PyTorch 不支持这一代显卡。
+- 点越多越慢：D435i 用 1280×720、D405 用 848×480（`config.py` 的默认值，和评测相同），再调高只会变慢。
+- 腕部近看还嫌慢时，可以设 `TASKGEO_VOXEL = 0.0015`：先把点云降到 1.5 mm，耗时基本不再随分辨率变化，但选出的抓取可能和原版不同。
 
 ## worker 各段的来源
 

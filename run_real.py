@@ -39,6 +39,20 @@ for p in (str(Path(C.CONSPACE) / "scripts" / "semcon_v2"), C.CONSPACE, C.ER2_DIR
         sys.path.insert(0, p)
 
 
+def load_models() -> dict:
+    """semcon.stack.load_models. With config.TASKGEO_GPU its TaskGeo computes on the GPU (taskgeo_gpu.py)."""
+    import os
+    from conspace.sim import grounding as GR
+    from semcon.stack import load_models as load
+    if getattr(C, "TASKGEO_GPU", True):
+        os.environ["TASKGEO_FROZEN_ROOT"] = str(GR.VENDOR / "pgi_parser" / "PGI14080_TaskGeo_B310_E60_v1")      # as TaskGeoGrasp sets them
+        os.environ["RGI14_GEOMETRY_CONFIG"] = str(GR.VENDOR / "models" / "gripper_cheap" / "gripper.json")
+        sys.path.insert(0, str(GR.VENDOR / "taskgeo_backend_pkg"))
+        import taskgeo_gpu
+        taskgeo_gpu.install(getattr(C, "TASKGEO_VOXEL", None))
+    return load()
+
+
 def open_real(task: str, out_dir: Path, *, dry_run: bool, record_video: bool):
     """stack.open_task for the robot: start the worker, init, hand back (client, info)."""
     from semcon.simclient import SimClient
@@ -100,7 +114,6 @@ def main() -> None:
         calls.append({k: r.get(k) for k in ("model", "elapsed_s", "replan", "thinking_level", "usage", "error")} | {"kind": kind})
         return r
 
-    from semcon.stack import load_models
     models = load_models()
     row, sim, t0 = dict(task=a.task, run=d.name, dry_run=a.dry_run, brain=a.brain_model, inspector=a.inspector_model), None, time.time()
     try:
