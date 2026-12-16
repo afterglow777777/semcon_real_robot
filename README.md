@@ -24,20 +24,46 @@ drivers.py ── 机械臂、夹爪、触觉、两个相机：接口留空，�
 | `upper/` | 上层代码的原样副本（2026-12-16 从服务器取），不含权重和密钥 |
 | `tests/` | 用虚构硬件把上层闭环跑通，只检查接口 |
 
-## 使用
+## 首次部署
 
 1. 写 `drivers.py`，填 `config.py`。
 2. 服务器上默认直接用 `/home/xchenkp/semcon_er2_v3` 和 `/home/xchenkp/conspace`。换机器时把 `ER2_DIR`、`CONSPACE` 指到 `upper/` 下对应目录，
    并把权重放到 `CONSPACE` 下的同名位置：`outputs/taskgeo_vendor`、`third_party/taskgeo`、`third_party/taskgeo_hf`、`third_party/models/sam2.1-hiera-large`。
 3. 主进程和 worker 必须在同一台机器上（图像用文件路径传）。
+4. 检查接口，不需要硬件和权重：`python tests/check_interface.py`
+
+## 跑一个任务
+
+只需要给文字指令。图像由程序通过 `drivers.py` 的 `Camera` 自己拍，不用手动传。
 
 ```
-python tests/check_interface.py                                        # 不需要硬件和权重
-python run_real.py --tag t01 --task "put the red cup on the plate" --dry_run   # 真实图像、模型、规划，只规划一个 beat，不动
+python run_real.py --tag t01 --task "put the red cup on the plate" --dry_run   # 第一次先加 --dry_run
 python run_real.py --tag t01 --task "put the red cup on the plate"
 ```
 
-结果在 `runs/<tag>/<时间>/`：每步图像、`episode.json`、`video.mp4`。
+**运行前**：物体摆进 D435i 的视野；手臂放到 `Q_PHOTO`（程序不检查）；手里不拿东西。
+规划器不检查手臂自碰（和仿真一致），首次运行先看 dry run 的路径，保持低速，急停放在手边。
+
+**`--dry_run`**：真实拍照、调用模型，只规划一个 beat，手臂不动。规划出的动作存成 `dry_*.json`。
+
+**程序自动做的事**：
+
+1. 张开夹爪，D435i 拍当前画面。
+2. SAM 2.1 把画面分割成带编号的区域。
+3. brain 收到指令、原图、编号图和历史记录，给出下一个 beat。初始画面质量太差时，会再加一张腕部近照。
+4. 执行 beat。抓取前 D405 通常会自己凑近再看一眼。
+5. 重新拍照，inspector 对比前后图像，判断这一步做到没有、任务是否完成。
+6. 没完成就用新图回到第 2 步。判定完成或到上限（`--max_beats` 8、`--max_brain_calls` 14）就停止。
+
+**结束时**：终端问任务是否成功，输入 `y` 或 `n`。只用来记录成功率，不影响执行。
+
+**指令怎么写**：写清物体和目标位置，不用写步骤，拆解由 brain 做。有相似物体时写出区别，如 `the red cup on the left`。
+建议用英文：仿真评测的指令都是英文，中文没有测过。
+
+**结果**：在 `runs/<tag>/<时间>/`，有每步图像、`episode.json`（模型回答和执行记录）、`video.mp4`（dry run 没有视频）；
+每次的汇总追加在 `runs/<tag>/episodes.jsonl`。
+
+每条命令只跑一个任务，每次都会重新加载 SAM 和 TaskGeo。
 
 ## worker 各段的来源
 
