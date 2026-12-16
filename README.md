@@ -1,0 +1,73 @@
+# SemCon 真机版（reBot B601-RS + gripper_cheap + D435i + D405）
+
+仿真评测里正在跑的闭环，换成真机硬件。上层一行没改，只换了最底下的 worker。
+
+```
+run_real.py ── 主进程（GPU）
+  brain（看图出 beat）→ compile_beat → 前瞻约束 + 触觉规格 → Executor + TaskGeo → inspector（看图判断结果）
+        │  一行一个 JSON，图像走 .npz 路径（SimClient，和仿真相同）
+real_worker.py ── 子进程（原来这里是 MuJoCo）
+        │
+drivers.py ── 机械臂、夹爪、触觉、两个相机：接口留空，由你来写
+```
+
+## 文件
+
+| 文件 | 内容 |
+|---|---|
+| `drivers.py` | **要写的硬件 API**，每个函数的单位、坐标系、符号都写在注释里 |
+| `config.py` | **要填的标定值、密钥路径、上层代码路径**；`None` 的没填会拒绝启动并列出来 |
+| `real_worker.py` | 仿真 worker 的真机版，命令、参数、返回值与仿真一致 |
+| `planner.py` | 点云碰撞检测 + RRT-Connect，来自 `pure_rgbd_ctrl.py` |
+| `robot_model.py` | reBot 正运动学、雅可比、连杆凸包（数据来自项目的 USD，在 `assets/`） |
+| `run_real.py` | 入口，等于 `fast_v3_er2.main()` 跑一个 episode |
+| `upper/` | 上层代码的原样副本（2026-12-16 从服务器取），不含权重和密钥 |
+| `tests/` | 用虚构硬件把上层闭环跑通，只检查接口 |
+
+## 使用
+
+1. 写 `drivers.py`，填 `config.py`。
+2. 服务器上默认直接用 `/home/xchenkp/semcon_er2_v3` 和 `/home/xchenkp/conspace`。换机器时把 `ER2_DIR`、`CONSPACE` 指到 `upper/` 下对应目录，
+   并把权重放到 `CONSPACE` 下的同名位置：`outputs/taskgeo_vendor`、`third_party/taskgeo`、`third_party/taskgeo_hf`、`third_party/models/sam2.1-hiera-large`。
+3. 主进程和 worker 必须在同一台机器上（图像用文件路径传）。
+
+```
+python tests/check_interface.py                                        # 不需要硬件和权重
+python run_real.py --tag t01 --task "put the red cup on the plate" --dry_run   # 真实图像、模型、规划，只规划一个 beat，不动
+python run_real.py --tag t01 --task "put the red cup on the plate"
+```
+
+结果在 `runs/<tag>/<时间>/`：每步图像、`episode.json`、`video.mp4`。
+
+## worker 各段的来源
+
+| 段 | 方法 | 来源 | 和仿真的不同 |
+|---|---|---|---|
+| 1 状态与时间 | `_step_ctrl` `_after_step` `_keep_holding` `tactile` `arm_contact` | base / v1 / v3 | 重写，读写的是 `drivers.py` |
+| 2 相机 | `capture_v1` `wrist_capture` `self_mask` `_record` | v1 / wrist | 重写；深度取多帧中值再双边滤波 |
+| 3 逆运动学 | `_solve_ik_single` `solve_ik` `track` | base / v3 | 同一个阻尼最小二乘；6 轴没有零空间，去掉那一项；换 reBot 的种子 |
+| 4 夹持 | `_regulate` `squeeze` `open_gripper` `feel` | v1 / v3 | 照搬，手指按限速移动；`open_gripper` 等手指走完才返回 |
+| 5 受阻 | `_arm_reset` `_arm_blocked` `_blocked_result` | v1 | 照搬；停住时改为向真机发当前位置 |
+| 6 运动 | `exec_path` `move_linear` `plan_path` `env_tree` `retract_photo` | v1 | 照搬 |
+| 7 腕部观察 | `wrist_look` | wrist | 照搬 |
+| 8 选接触 | `reach` `share` | v3 | 照搬 |
+| 9 接触中走轨迹 | `follow` `leave` | v3 | 照搬，速度按实测时间算 |
+| 10 放置 | `goals` `set_down` `ease_in` `carry_photo` `lift_off` | v3 / `ease_in_fix.py` | 照搬 |
+
+“照搬”指方法体由脚本从正在跑的源码里切出来，只做了表里写的替换。
+
+## 真机上必须不同的地方
+
+1. **保持线程** `_keep_holding`：仿真在等模型和规划时时间是停的，真机不停。动作之间它重复发送上一个目标，并继续做力控，防止拿着的东西掉。
+2. **限速**：一步需要的关节速度超过 `JOINT_SPEED_MAX` 时，把这一步拆成多个周期。路径不变，只是变慢。
+3. **手臂受力**：仿真直接读每个连杆的接触力；真机用 `external_force()` 减去手指上的力，所以不知道是哪个连杆，靠近肘部的碰撞会被低估。
+4. **成功与否**：仿真从内部状态打分；真机在 episode 结束后由操作者输入 y/n。
+5. **dry_run**：运动命令返回“没有动”，不会假装成功。
+
+## 标定约定
+
+- 世界系 = 机械臂 `base_link`。夹爪系 G：原点在两指垫中间，x 为闭合方向（finger 1 在 +x 侧），z 从手掌指向物体。
+- 相机外参用彩色光学系：x 向右，y 向下，z 向前。
+- D435i 要装在机械臂**对面**，朝着机械臂：brain 的 prompt 里就是这样描述的。
+- `Q_PHOTO` 要让手朝下，并且不挡住 D435i 的画面。按 USD 的运动学，手垂直朝下时 TCP 最高只到底座平面以上约 0.23 m。
+- `T_LINK6_TCP` 默认值（TCP 在 link6 前 139.5 mm）是建 USD 时的假设，要在实物上量。

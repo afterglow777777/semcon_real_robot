@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+runs/
+*.npz
+*.mp4
+*.pt
+*.safetensors
+.google_api_key
+.deepseek_api_key
+*api_key*
