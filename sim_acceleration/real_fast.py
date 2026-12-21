@@ -35,6 +35,21 @@ class RealFast:
         self.stats["ik_hit" if best is not None else "ik_fallback"] += 1
         return None if best is None else best[1:]
 
+    def follow_room(self, pre, con, qp, qc):
+        """Rank already admissible grasps by local IK room in the tabletop plane.
+        Probes are never executed. The actual segments still need collision checks.
+        """
+        angles = np.arange(8)*np.pi/4
+        offsets = np.outer([.02, .04], np.ones(8)).reshape(-1, 1) * np.tile(
+            np.column_stack([np.cos(angles), np.sin(angles)]), (2, 1))
+        feasible = np.ones(len(offsets), dtype=bool)
+        for pose, seed in ((pre, qp), (con, qc)):
+            goals = np.repeat(pose[None], len(offsets), axis=0)
+            goals[:, :2, 3] += offsets
+            choices = verified_batch(self.solver, self.model, goals, seed)
+            feasible &= [q is not None and np.max(abs(q-seed)) < .55 for q in choices]
+        return int(feasible.sum())
+
     def segment(self, q_a, q_b, open_w=0.04, env_tree=None, held_pts_tcp=None,
                 check_fingers=True, step_rad=0.10, early_stop_mm=1e9):
         # Only omit a segment if the entire interval is clear. No tolerance changes.

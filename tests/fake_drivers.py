@@ -141,7 +141,11 @@ class Camera:
 
     def pose(self): return np.asarray(self.cfg.T_BASE_FRONT) if self.name == "front" else self.w.G() @ self.cfg.T_TCP_WRIST
     def intrinsics(self): return self.K
-    def read_rgbd(self): return self.w.render(self.pose(), self.K, self.W, self.H)
+    def read_rgbd(self):
+        if (self.name=="front" and getattr(self.cfg,"FAKE_DRIFT",False) and self.w.grasp is None
+                and np.linalg.norm(self.w.G()[:3,3]-self.w.block["c"])<.145):
+            self.w.block["c"][1] = min(-.065,self.w.block["c"][1]+.0015)
+        return self.w.render(self.pose(), self.K, self.W, self.H)
     def latest_rgb(self):
         k = 4.0
         K = self.K / k

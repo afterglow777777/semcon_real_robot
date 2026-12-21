@@ -1,8 +1,8 @@
 # SemCon 真机版（reBot B601-RS + gripper_cheap + D435i + D405）
 
-**[单臂加速开关与动态跟随测试](FOLLOW.md)** · 真机程序使用 `--accelerated`。动态跟随使用独立的 `follow_preview.py`，只读相机、不下发动作。
+**[单臂加速开关与动态跟随测试](FOLLOW.md)** · 在真机配置中设 `ONLINE_FOLLOW = True` 或启动时加 `--online_follow`，两指抓取自动跟随。仅查看相机效果请用 `follow_preview.py`。
 
-仿真评测里正在跑的闭环，换成真机硬件。上层一行没改，换掉的是最底下的 worker，以及 TaskGeo 抓取的计算方式（改到 GPU 上算，方法不变）。
+默认入口沿用 V3 规划和验收。启用在线跟随后使用本分支自带的 V3 执行入口，在抓取接近阶段加入闭环运动下发。
 
 ```
 run_real.py ── 主进程（GPU）
@@ -24,7 +24,7 @@ drivers.py ── 机械臂、夹爪、触觉、两个相机：接口留空，�
 | `robot_model.py` | reBot 正运动学、雅可比、连杆凸包（数据来自项目的 USD，在 `assets/`） |
 | `run_real.py` | 入口，等于 `fast_v3_er2.main()` 跑一个 episode |
 | `taskgeo_gpu.py` | TaskGeo 抓取的 GPU 版，替换原版 `FastRGIPlanner`；`config.TASKGEO_GPU = False` 用回原版 |
-| `upper/` | 上层代码的原样副本（2026-12-16 从服务器取），不含权重和密钥 |
+| `upper/` | 上层代码和在线跟随调用入口，不含权重和密钥 |
 | `tests/check_interface.py` | 用虚构硬件把上层闭环跑通，只检查接口 |
 | `tests/check_taskgeo.py` | 用拍过的图对比原版和 GPU 版：耗时、显存、第一名抓取是否相同 |
 

@@ -4,7 +4,7 @@
     python run_real.py --tag t01 --task "put the red cup on the plate" --dry_run      # plans one beat, moves nothing
     python run_real.py --tag t01 --task "put the red cup on the plate"
 
-Everything above the worker is imported from the running code and used unchanged:
+Default execution uses the existing stack. Online mode selects the bundled fast_v3_er2 hook:
   fast_v3_er2.py   FastEverything (SAM 2.1 segments), patch_fast_executor, run_lookahead_tactile_episode
   er2_client.py    ER2Client (brain and inspector)
   semcon/v3        prompts, compile_beat, Scene, Executor;   semcon/stack.py  load_models (SAM 2.1, TaskGeo, TaskGeo tip)
@@ -62,19 +62,22 @@ def load_models(*, accelerated=False) -> dict:
     return load()
 
 
-def open_real(task: str, out_dir: Path, *, dry_run: bool, record_video: bool, accelerated=False):
+def open_real(task: str, out_dir: Path, *, dry_run: bool, record_video: bool, accelerated=False, online_follow=False):
     """stack.open_task for the robot: start the worker, init, hand back (client, info)."""
     from semcon.simclient import SimClient
     sim = SimClient("deploy", python=sys.executable, worker=HERE / "real_worker.py")
-    r = sim.call(dict(cmd="init", out_dir=str(out_dir), language=task, record_video=record_video, dry_run=dry_run, accelerated=accelerated))
+    r = sim.call(dict(cmd="init", out_dir=str(out_dir), language=task, record_video=record_video, dry_run=dry_run, accelerated=accelerated, online_follow=online_follow))
     if not r.get("ok"):
         sim.close()
         raise RuntimeError(f"init failed: {r.get('error')}\n{r.get('trace', '')}")
+    if online_follow and not r.get("online_follow"):
+        sim.close()
+        raise RuntimeError("worker did not acknowledge automatic following")
     if accelerated and not r.get("accelerated"):
         sim.close()
         raise RuntimeError("worker did not acknowledge acceleration")
     if accelerated:
-        print("[accelerated] worker UFCA + FK, collision bounds. No online tracking.", flush=True)
+        print("[accelerated] worker UFCA + FK, collision bounds. Online follow:", online_follow, flush=True)
     return sim, r
 
 
@@ -91,7 +94,10 @@ def make_client(brain: str, inspector: str):
 def run_episode(sim, info: dict, models: dict, ask, out_dir: Path, *, max_beats: int = 8, max_brain_calls: int = 14,
                 top_k_reach: int = 12, adaptive_wrist: bool = True, everything=None):
     """fast_v3_er2.main().one() without the simulator's score. ask(kind, system, text, images) -> dict with "text"."""
-    import fast_v3_er2 as F
+    if info.get("online_follow"):
+        from upper.semcon_er2_v3 import fast_v3_er2 as F
+    else:
+        import fast_v3_er2 as F
     from semcon.v3.brain import Budget, check_prompts
     from semcon.v3.executor import Executor
     from which_one import draw
@@ -99,6 +105,7 @@ def run_episode(sim, info: dict, models: dict, ask, out_dir: Path, *, max_beats:
     sam = models["grounder"].sam
     everything = everything or F.FastEverything(sam, nx=32, ny=20)
     ex = Executor(sim, sam, models["taskgeo"], models["tip"], info["table_z"], out_dir)
+    ex.online_follow = bool(info.get("online_follow"))
     F.patch_fast_executor(ex, top_k_reach=top_k_reach, adaptive_wrist=adaptive_wrist)
     return F.run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, info["language"], info["table_z"], out_dir,
                                            Budget(max_beats=max_beats, max_brain_calls=max_brain_calls))
@@ -117,7 +124,11 @@ def main() -> None:
     ap.add_argument("--max_beats", type=int, default=8)
     ap.add_argument("--max_brain_calls", type=int, default=14)
     ap.add_argument("--accelerated", action="store_true", help="observed-only GPU TaskGeo, nearby UFCA IK, segment bounds")
+    ap.add_argument("--online_follow", action=argparse.BooleanOptionalAction, default=getattr(C, "ONLINE_FOLLOW", False),
+                    help="continuous RGB-D feedback on every two-finger approach; implies --accelerated")
     a = ap.parse_args()
+    if a.online_follow:
+        a.accelerated = True
 
     root = Path(C.OUT_ROOT) / a.tag
     d = root / time.strftime("%m%d_%H%M%S")
@@ -132,11 +143,11 @@ def main() -> None:
     models = load_models(accelerated=a.accelerated)
     row, sim, t0 = dict(task=a.task, run=d.name, dry_run=a.dry_run, brain=a.brain_model, inspector=a.inspector_model), None, time.time()
     try:
-        sim, info = open_real(a.task, d, dry_run=a.dry_run, record_video=not (a.no_video or a.dry_run), accelerated=a.accelerated)
+        sim, info = open_real(a.task, d, dry_run=a.dry_run, record_video=not (a.no_video or a.dry_run), accelerated=a.accelerated, online_follow=a.online_follow)
         res = run_episode(sim, info, models, ask, d, max_beats=1 if a.dry_run else a.max_beats, max_brain_calls=a.max_brain_calls,
                           top_k_reach=a.top_k_reach, adaptive_wrist=not a.always_wrist)
         state = sim.call(dict(cmd="state_public"))
-        row.update(max_pad_force_n=state.get("max_pad_force_n"), accelerated=a.accelerated,
+        row.update(online_follow=a.online_follow, max_pad_force_n=state.get("max_pad_force_n"), accelerated=a.accelerated,
                    acceleration_stats=state.get("acceleration_stats"))
         if not (a.no_video or a.dry_run):
             sim.call(dict(cmd="save_video", filename="video.mp4"))
@@ -154,6 +165,8 @@ def main() -> None:
     with (root / "episodes.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, default=str) + "\n")
     print(json.dumps(row, indent=1, default=str))
+    if "error" in row:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

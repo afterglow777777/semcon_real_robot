@@ -20,15 +20,22 @@ ap.add_argument("--er2", default=str(UP / "semcon_er2_v3"))
 ap.add_argument("--conspace", default=str(UP / "conspace"))
 ap.add_argument("--real_models", action="store_true")
 ap.add_argument("--accelerated", action="store_true")
+ap.add_argument("--online_follow", action="store_true")
 ap.add_argument("--only", nargs="*")
 ap.add_argument("--out", default="")
+ap.add_argument("--drift", action="store_true", help="move the fake block during the approach")
 a = ap.parse_args()
+a.accelerated = a.accelerated or a.online_follow
 HERE = Path(__file__).resolve().parent
 tmp = Path(a.out or tempfile.mkdtemp())
 cfg = tmp / "cfg.py"
 tmp.mkdir(parents=True, exist_ok=True)
 cfg.write_text((HERE / "fake_config.py").read_text(encoding="utf-8").replace("__file__", repr(str(HERE / "fake_config.py")))
                + f"\nER2_DIR, CONSPACE = {a.er2!r}, {a.conspace!r}\n", encoding="utf-8")
+if a.online_follow:
+    with cfg.open("a") as cfg_file:
+        print("FRONT=dict(W=640,H=360,fps=30)",file=cfg_file)
+        print("FAKE_DRIFT="+repr(a.drift),file=cfg_file)
 os.environ["SEMCON_REAL_CONFIG"] = str(cfg)
 sys.path.insert(0, str(HERE.parent))
 
@@ -101,7 +108,7 @@ def episode(name, answers):
         r = dict(seen="", task_status="done", beats=[]) if not todo else todo.pop(0)(*seen["n"], px)
         return dict(text=json.dumps(r))
 
-    sim, info = RR.open_real("test", d, dry_run=name == "dry", record_video=name != "dry", accelerated=a.accelerated)
+    sim, info = RR.open_real("test", d, dry_run=name == "dry", record_video=name != "dry", accelerated=a.accelerated, online_follow=a.online_follow)
 
     def px(p):
         z = np.load(d / sorted(f.name for f in d.glob("obs_s*.npz"))[-1])

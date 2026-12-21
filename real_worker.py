@@ -115,7 +115,7 @@ def denoise_depth(stack: list, z_min: float, z_max: float = 2.2) -> np.ndarray:
 
 
 class SessionReal:
-    def __init__(self, out_dir: str, language: str, record_video: bool = True, dry_run: bool = False, seed: int = 0, accelerated=False):
+    def __init__(self, out_dir: str, language: str, record_video: bool = True, dry_run: bool = False, seed: int = 0, accelerated=False, online_follow=False):
         missing = [k for k in C.NEEDED if getattr(C, k) is None]
         if missing:
             raise RuntimeError(f"config.py is not filled in: {', '.join(missing)}")
@@ -130,6 +130,13 @@ class SessionReal:
         if accelerated:
             from sim_acceleration.real_fast import RealFast
             self.fast = RealFast(self.pure)
+        self.live = None
+        self.front_stamp = 0.
+        if online_follow:
+            sys.path.append(str(C.CONSPACE))
+            sys.path.append(str(HERE / "upper" / "conspace"))
+            from semcon_components.online_follow.hardware import LiveApproach
+            self.live = LiveApproach(C, MODEL, DT)
         self.force_target: float | None = None
         self.force_cap: float = F_RATED
         self._f_int = 0.0
@@ -215,7 +222,7 @@ class SessionReal:
                 self.q_cmd = q0 + k / n * (self.q_target - q0)
                 self._send(self.q_cmd)
             self._wait_period()
-            if record and self.record_video:
+            if record and self.record_video and not (self.live and self.live.stream):
                 self._record()
             self._after_step()
             if self._aborted() or self._arm_blocked():
@@ -282,6 +289,7 @@ class SessionReal:
 
     def capture_v1(self, tag: str) -> dict:
         """The front camera: colour, depth aligned to it, K, camera pose, and where the robot itself is in the picture."""
+        self.front_stamp = time.monotonic()
         return dict(self._picture("front", self.T_front, self.out_dir / f"obs_{tag}.npz", C.N_DEPTH_FRONT, 0.15), table_z=self.table_z)
 
     def wrist_capture(self, tag: str) -> dict:
@@ -615,8 +623,9 @@ class SessionReal:
         tree, ttree = self.env_tree(env_pts_w), self.pure._build_env_tree(list(obj_pts_w))
         why, full, part, t0 = Counter(), [], [], time.time()
         ptree, where = self.env_tree(place["env_pts_w"]) if place else None, None
+        ranking = symmetric and self.live is not None and self.fast is not None
         for ci, T in enumerate(cands_T):
-            if len(full) >= max_out or time.time() - t0 > t_max:
+            if len(full) >= (2*max_out if ranking else max_out) or time.time() - t0 > t_max:
                 why["not tried"] += len(cands_T) - ci
                 break
             reason, open_w = None, float(open_ws[ci])
@@ -657,11 +666,15 @@ class SessionReal:
                         continue
                 if traj is not None:
                     it["share"] = self.share(qc, Tc, traj, open_w, tree)
+                if ranking:
+                    it["follow_room"] = self.fast.follow_room(Tp, Tc, qp, qc)
                 (full if it["share"] >= 0.999 else part).append(it)
                 reason = None
                 break
             if reason:
                 why[reason] += 1
+        if ranking:
+            full.sort(key=lambda item: -item["follow_room"])
         out = (full + sorted(part, key=lambda x: -x["share"]))[:max_out]
         return dict(ok=bool(out), selected=out, reasons=dict(why.most_common(6)), n_full=len(full), n_part=len(part), where=where,
                     seconds=round(time.time() - t0, 1))
@@ -926,6 +939,9 @@ class SessionReal:
 
     def close(self) -> None:
         self._stop = True
+        if self.live is not None:
+            self.live.close()
+            self.live.planner = None
         with self.hw:
             for d in (self.arm, self.grip_dev, self.touch, *self.cams.values()):
                 d.close()
@@ -956,11 +972,20 @@ def handle(S: SessionReal | None, req: dict):
     """Command names, arguments, defaults and answers: v1, wrist and v3 `handle`."""
     cmd = req["cmd"]
     if cmd == "init":
-        s = SessionReal(req["out_dir"], req["language"], req.get("record_video", True), req.get("dry_run", False), int(req.get("seed", 0)), accelerated=req.get("accelerated") is True)
-        return s, dict(ok=True, accelerated=s.fast is not None, task_name=s.language, language=s.language, table_z=s.table_z, tcp=s.tcp_w().tolist(),
+        s = SessionReal(req["out_dir"], req["language"], req.get("record_video", True), req.get("dry_run", False), int(req.get("seed", 0)), accelerated=req.get("accelerated") is True, online_follow=req.get("online_follow") is True)
+        return s, dict(ok=True, online_follow=s.live is not None, accelerated=s.fast is not None, task_name=s.language, language=s.language, table_z=s.table_z, tcp=s.tcp_w().tolist(),
                        camera=dict(name="d435i_720", W=C.FRONT["W"], H=C.FRONT["H"]))
     if S is None:
         return S, dict(ok=False, error="session not initialised")
+    if cmd == "follow_begin":
+        return S, S.live.begin(S)
+    if cmd == "follow_stop":
+        S.live.close()
+        return S, dict(ok=True)
+    if cmd == "follow_grasp":
+        if S.dry_run:
+            return S, S.not_moved(req)
+        return S, S.live.execute(S, **{k:v for k,v in req.items() if k!="cmd"})
     if S.dry_run and cmd in MOVES:
         return S, S.not_moved(req)
     if cmd in V3_CMDS:

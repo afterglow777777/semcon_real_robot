@@ -49,3 +49,6 @@ OUT_ROOT = str(HERE / "runs")
 DRIVERS = "drivers"        # module with Arm, Gripper, Touch, Camera
 
 NEEDED = ("TABLE_Z", "Q_PHOTO", "T_BASE_FRONT", "T_TCP_WRIST", "KP_FINGER")
+
+# Set True once per cell to start the RGB-D loop automatically on every two-finger approach.
+ONLINE_FOLLOW = False

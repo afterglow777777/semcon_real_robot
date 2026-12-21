@@ -296,6 +296,17 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
         return Look("target", r["name"], o, {}, reg_center), part, own
 
     def fast_contact(beat, obs, place, env, log, tag):
+        live = bool(getattr(ex, "online_follow", False) and beat.contact == "two_finger")
+        if not live:
+            return contact_body(beat, obs, place, env, log, tag, False)
+        from semcon_components.online_follow.hardware import start_from_obs
+        start_from_obs(ex, beat, obs)
+        try:
+            return contact_body(beat, obs, place, env, log, tag, True)
+        finally:
+            ex.call(cmd="follow_stop")
+
+    def contact_body(beat, obs, place, env, log, tag, live):
         lim = Constraints(beat)
         t_tg0 = time.time()
         cands_front, info_front = ex.query(beat, [("front", obs, beat.region, beat.obj)], lim)
@@ -308,7 +319,7 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
 
         cands, info = cands_front, dict(info_front)
         obj = beat.obj
-        if cands_front:
+        if cands_front and not live:
             lk = smart_look(beat, obs, cands_front, sel, env + tgt, log, tag)
             if lk is not None:
                 f = fuse(obs, [lk[0]])
@@ -375,26 +386,39 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
                 f"[{z @ D['right']:.1f}, {z @ D['forward']:.1f}, {z[2]:.1f}]"
         if s["share"] < 0.999:
             said += f"; from no contact can the arm do the whole trajectory, from this one {100 * s['share']:.0f}%"
-        ex.call(cmd="open_gripper", width_m=opening(beat, c))
+        opened = ex.call(cmd="open_gripper", width_m=opening(beat, c))
+        if live and not opened.get("ok"):
+            if opened.get("event")=="dry_run":
+                ex.call(cmd="follow_stop")
+                return ex.end(False, "online dry run: planned only", None, log, env, tag, moved=False)
+            raise RuntimeError("gripper did not open")
 
         tspec = getattr(beat, "_tactile_spec", None)
         grasp = beat.contact == "two_finger"
         approach_stop_n = float(tspec.stop_force_n) if tspec is not None else (8.0 if grasp else 1.5)
-        for req in (
-            dict(cmd="exec_path", path=pp["path"], seconds=max(0.8, 0.4 * len(pp["path"]))),
-            dict(cmd="move_linear", T=s["T_con"], seconds=0.6, stop_force_n=approach_stop_n),
-        ):
-            r = ex.call(**req)
-            if not r.get("ok", True):
-                log["blocked"] = r
-                ex.call(cmd="leave")
-                return ex.end(False, f"{said}; {r.get('detail')} on the way to it", None, log, env, tag)
+        if live:
+            from semcon_components.online_follow.hardware import approach
+            follow = approach(ex, beat, s, pp["path"], env, obj, c["width"], opening(beat,c), approach_stop_n)
+            log["online_follow"] = follow
+            D = np.asarray(follow["delta"])
+            obj = (to_world(obj,ex.tz) @ D[:3,:3].T + D[:3,3]) - [0,0,ex.tz]
+            log["chosen"]["T"] = follow["goal"]
+        else:
+            for req in (
+                dict(cmd="exec_path", path=pp["path"], seconds=max(0.8, 0.4 * len(pp["path"]))),
+                dict(cmd="move_linear", T=s["T_con"], seconds=0.6, stop_force_n=approach_stop_n),
+            ):
+                r = ex.call(**req)
+                if not r.get("ok", True):
+                    log["blocked"] = r
+                    ex.call(cmd="leave")
+                    return ex.end(False, f"{said}; {r.get('detail')} on the way to it", None, log, env, tag)
 
         T = np.asarray(ex.call(cmd="state_public")["tcp"], float)
         pts = (to_world(obj, ex.tz) - T[:3, 3]) @ T[:3, :3]
         held = Held(beat.name, fps_points(pts[:: max(1, len(pts) // 3000)], 300), beat.touch["friction"])
         if grasp:
-            g = ex.call(cmd="squeeze", f_target=beat.touch["grip_n"], f_cap=beat.touch["max_n"])
+            g = follow["squeeze"] if live else ex.call(cmd="squeeze", f_target=beat.touch["grip_n"], f_cap=beat.touch["max_n"])
             log["squeeze"] = g
             said += f"; closed: pads feel {g['pads_n'][0]} and {g['pads_n'][1]} N, opening {g['width_mm']} mm" + (
                 f" (you expected {beat.touch['width_mm']})" if beat.touch.get("width_mm") is not None else ""
