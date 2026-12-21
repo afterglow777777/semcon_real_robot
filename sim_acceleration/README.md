@@ -110,3 +110,7 @@ with building(getattr(C, "TASKGEO_VOXEL", None), completion=False):
 ### 与现有进程共存
 
 本仓库和第三方 TaskGeo 都有名为 planner 的模块。原本上层和真机 worker 分进程的部署可以保留。联合基准将仓库 planner.py 用独立名字加载，避免覆盖 TaskGeo 的 planner。接入时勿在同一进程把两个模块都导入成顶层 planner。
+
+## 可选双臂参考
+
+今天只审单臂，直接看 [首笔提交](https://github.com/afterglow777777/semcon_real_robot/commit/6d8693bbb0b03d948d12c91bd44a06640684468e)。后续的 [Isaac 双臂文档](isaac/README.md)、timing.py、axis.c 和 Makefile 全部可跳过。
