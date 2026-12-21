@@ -77,3 +77,13 @@ class SingleTests(unittest.TestCase):
         self.kw["held_pts_tcp"] = [(np.linalg.inv(self.start) @ np.array([0.3, 0.1, 0.04, 1.0]))[:3]]
         with self.assertRaisesRegex(Rejected, "collision"):
             self.plan()
+
+
+class BoundedSingleTests(SingleTests):
+    """Run the same acceptance and rejection cases through the new planner."""
+
+    def setUp(self):
+        super().setUp()
+        from .single import SingleArm
+
+        self.arm = SingleArm(self.arm.checker, self.arm.limits, fast_collision=True)

@@ -2,6 +2,10 @@
 
 基于真机仓库 `28ac34e` 的 reBot B601-RS 六轴模型。独立目录，默认不加载。这里没有机械臂下发、相机采集、模型 API 请求或上层策略改动。切换分支后，原来的真机命令仍走原路径。
 
+## 最新单臂碰撞加速
+
+从仓库根目录运行 `python -m sim_acceleration.bench_collision --json my_speed.json`。缺少 UFCA 或 Ruckig 时加 `--collision-only`。[下载、预热、同机对照结果与算法说明](COLLISION.md)。新实现通过 `fast_collision=True` 显式启用。下面原有的 bench_single 数据保留为旧版基准。
+
 ## 今天先看单臂
 
 | 顺序 | 文件 | 用途 |
@@ -113,4 +117,4 @@ with building(getattr(C, "TASKGEO_VOXEL", None), completion=False):
 
 ## 可选双臂参考
 
-今天只审单臂，直接看 [首笔提交](https://github.com/afterglow777777/semcon_real_robot/commit/6d8693bbb0b03d948d12c91bd44a06640684468e)。后续的 [Isaac 双臂文档](isaac/README.md)、timing.py、axis.c 和 Makefile 全部可跳过。
+首版单臂实现见 [首笔提交](https://github.com/afterglow777777/semcon_real_robot/commit/6d8693bbb0b03d948d12c91bd44a06640684468e)。最新单臂版本请看当前分支。可选的 [Isaac 双臂文档](isaac/README.md)、timing.py、axis.c 和 Makefile 全部可跳过。

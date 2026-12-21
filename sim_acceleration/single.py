@@ -42,7 +42,7 @@ class Proposal:
 class SingleArm:
     """Construct once per model and worker. The collision checker has mutable FK buffers."""
 
-    def __init__(self, checker, limits, *, hz=120):
+    def __init__(self, checker, limits, *, hz=120, fast_collision=False):
         self.checker = checker
         self.model = checker.model
         self.solver = make(self.model)
@@ -55,6 +55,12 @@ class SingleArm:
         ):
             raise ValueError("expected positive finite [3,6] kinematic limits and valid Hz")
         self.hz = hz
+        if fast_collision:
+            from robot_model import RobotModel
+
+            if type(self.model) is not RobotModel or type(checker).__name__ != "PureRGBDController":
+                raise ValueError("bounded checks support only the reference reBot checker")
+        self.fast_collision = fast_collision
         self.otg = Ruckig(6)
 
     def replan(self, state, goal, *, revision, expires, tree, open_w, held_pts_tcp, timings=None):
@@ -129,23 +135,40 @@ class SingleArm:
         ):
             raise Rejected("sampled limits")
         mark("sampling")
-        prev = q
-        for pos in positions:
-            deadline()
-            pen = self.checker.segment_collision_mm(
-                prev,
-                pos,
-                open_w=open_w,
-                env_tree=tree,
-                held_pts_tcp=held_pts_tcp,
-                check_fingers=True,
-                step_rad=0.02,
-                early_stop_mm=0.0,
-            )
-            if not np.isfinite(pen) or pen > 0:
+        if self.fast_collision:
+            from .collision_bound import Stats, checked
+
+            pad = self.limits[1] * np.diff(ts).max() ** 2 / 8
+            if not checked(
+                self.checker,
+                q,
+                positions,
+                tree,
+                open_w,
+                held_pts_tcp,
+                stats=Stats(),
+                deadline=deadline,
+                padding=pad,
+            ):
                 raise Rejected("collision")
-            prev = pos
-        deadline()
+        else:
+            prev = q
+            for pos in positions:
+                deadline()
+                pen = self.checker.segment_collision_mm(
+                    prev,
+                    pos,
+                    open_w=open_w,
+                    env_tree=tree,
+                    held_pts_tcp=held_pts_tcp,
+                    check_fingers=True,
+                    step_rad=0.02,
+                    early_stop_mm=0.0,
+                )
+                if not np.isfinite(pen) or pen > 0:
+                    raise Rejected("collision")
+                prev = pos
+            deadline()
         mark("collision")
         ts.flags.writeable = states.flags.writeable = False
         return Proposal(ts, states, revision, expires)
