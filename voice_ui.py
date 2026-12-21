@@ -82,7 +82,8 @@ class _ConsoleBase:
     dual_sync = False
 
     def __init__(self, *, tag: str = "ui_run", ui_port: int = 8765, stream_port: int = 8766,
-                 right_stream_port: int = 0, dry_boot: bool = False, brain_model: str = C.BRAIN_MODEL):
+                 right_stream_port: int = 0, dry_boot: bool = False, brain_model: str = C.BRAIN_MODEL,
+                 inspector_model: str | None = None):
         self.tag = tag
         self.ui_port = int(ui_port)
         self.stream_port = int(stream_port)
@@ -92,9 +93,15 @@ class _ConsoleBase:
         self.root_out.mkdir(parents=True, exist_ok=True)
 
         self.brain_model = brain_model
-        self.inspector_model = C.INSPECTOR_MODEL
-        self.google_key = Path(C.GOOGLE_KEY_FILE).read_text(encoding="utf-8").strip()
+        self.inspector_model = inspector_model or C.INSPECTOR_MODEL
+        g_path = Path(C.GOOGLE_KEY_FILE)
+        self.google_key = g_path.read_text(encoding="utf-8").strip() if g_path.exists() else ""
         self.google_project = C.GOOGLE_PROJECT
+        o_path = Path(getattr(C, "OPENAI_KEY_FILE", str(HERE / ".keys" / ".openai_api_key")))
+        self.openai_key = o_path.read_text(encoding="utf-8").strip() if o_path.exists() else (os.environ.get("OPENAI_API_KEY") or "").strip()
+        self.openai_base_url = getattr(C, "OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+        self.voice_transcribe_model = getattr(C, "VOICE_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
+        self.voice_ground_model = getattr(C, "VOICE_GROUND_MODEL", "gpt-5.4-mini")
 
         self.lock = threading.Lock()
         self.models: dict | None = None
@@ -178,6 +185,85 @@ class _ConsoleBase:
         except Exception:  # noqa: BLE001
             return None
 
+    def _use_openai_voice(self) -> bool:
+        m = (self.voice_ground_model or "").lower().strip()
+        return bool(self.openai_key) and m.startswith(("openai:", "gpt-", "chatgpt-", "o1", "o3", "o4"))
+
+    def _call_openai_transcribe(self, wav_bytes: bytes) -> str:
+        import requests
+        model = self.voice_transcribe_model or "gpt-4o-mini-transcribe"
+        url = f"{self.openai_base_url}/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self.openai_key}"}
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = requests.post(
+                    url,
+                    headers=headers,
+                    data={"model": model},
+                    files={"file": ("voice.wav", wav_bytes, "audio/wav")},
+                    timeout=35,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return str(data.get("text") or "").strip()
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                if attempt < 2:
+                    self.add_log(f"⚠️ OpenAI 语音识别抖动 ({type(e).__name__})，正在自动第 {attempt + 2}/3 次重试...", "warn")
+                    time.sleep(0.8 * (attempt + 1))
+        raise RuntimeError(f"OpenAI 语音识别失败 ({last_err})") from None
+
+    def _call_openai_grounding(self, prompt_text: str, snap_jpeg: bytes | None) -> dict:
+        import requests
+        raw_m = self.voice_ground_model.split(":", 1)[1] if self.voice_ground_model.lower().startswith("openai:") else self.voice_ground_model
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
+        if snap_jpeg:
+            b64 = base64.b64encode(snap_jpeg).decode("ascii")
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        payload: dict[str, Any] = {
+            "model": raw_m,
+            "messages": [{"role": "user", "content": content}],
+            "max_completion_tokens": 512,
+        }
+        if raw_m.lower().startswith(("gpt-5", "o1", "o3", "o4")):
+            payload["reasoning_effort"] = "low"
+        else:
+            payload["temperature"] = 0.0
+        headers = {"Authorization": f"Bearer {self.openai_key}", "Content-Type": "application/json"}
+        url = f"{self.openai_base_url}/chat/completions"
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, headers=headers, json=payload, timeout=35)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    msg = (data.get("choices") or [{}])[0].get("message") or {}
+                    txt = msg.get("content") or ""
+                    if isinstance(txt, list):
+                        txt = "".join(p.get("text", "") for p in txt if isinstance(p, dict))
+                    parsed = _extract_json_obj(txt)
+                    if not parsed:
+                        raise RuntimeError(f"Could not parse OpenAI JSON: {txt[:200]}")
+                    return parsed
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                    self.add_log(f"⚠️ OpenAI 云端网络抖动 (HTTP {resp.status_code})，正在自动第 {attempt + 2}/3 次重试...", "warn")
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                if attempt < 2:
+                    self.add_log(f"⚠️ OpenAI 云端网络抖动 ({type(e).__name__})，正在自动第 {attempt + 2}/3 次重试...", "warn")
+                    time.sleep(0.8 * (attempt + 1))
+        raise RuntimeError(f"OpenAI 云端请求超时或中断 ({last_err})") from None
+
     def _call_gemini_grounding(self, parts: list[dict]) -> dict:
         url = (
             f"https://aiplatform.googleapis.com/v1beta1/projects/{self.google_project}"
@@ -222,6 +308,30 @@ class _ConsoleBase:
         """Transcribe spoken Chinese/English/mixed audio and ground it to the live D435i tabletop scene."""
         t0 = time.time()
         snap = self.fetch_front_snapshot_small()
+        if self._use_openai_voice():
+            transcript = self._call_openai_transcribe(wav_bytes)
+            if not transcript:
+                return dict(transcript="", lang="zh", zh_summary="", english_task="", elapsed_s=round(time.time() - t0, 2))
+            prompt = (
+                f"You are the voice interface for a tabletop robot manipulation system.\n"
+                f"Spoken user transcript: {transcript}\n"
+                "1. Look at the current tabletop camera image (from left to right, note the exact colors, types, and positions of objects, "
+                "e.g. 'open cardboard box on the left', 'green mint tin in the middle', etc.).\n"
+                "2. Convert the spoken command into a clear, unambiguous English robot manipulation instruction (`english_task`) that "
+                "precisely names the objects and relative positions visible in the image.\n"
+                "   - Preserve explicitly requested arms, simultaneous or sequential actions, holds and constraints. "
+                "Do not invent an arm assignment or an action order. Leave planning to the planner.\n"
+                "Reply ONLY with a valid JSON object (no markdown fences):\n"
+                "{\"transcript\": \"exact spoken transcript\", "
+                "\"lang\": \"zh\" or \"en\" or \"mixed\", "
+                "\"zh_summary\": \"一句话中文确认将要执行的动作\", "
+                "\"english_task\": \"precise English task instruction grounded to the visible objects\"}"
+            )
+            res = self._call_openai_grounding(prompt, snap)
+            res.setdefault("transcript", transcript)
+            res.setdefault("lang", "zh" if _has_chinese(transcript) else "en")
+            res["elapsed_s"] = round(time.time() - t0, 2)
+            return res
         parts: list[dict] = []
         if snap:
             parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(snap).decode("ascii")}})
@@ -259,23 +369,23 @@ class _ConsoleBase:
             return dict(transcript=txt, lang="en", zh_summary=txt, english_task=txt, elapsed_s=0.0)
         t0 = time.time()
         snap = self.fetch_front_snapshot_small()
-        parts: list[dict] = []
-        if snap:
-            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(snap).decode("ascii")}})
-        parts.append(
-            {
-                "text": (
-                    f"User's robot task instruction: {txt}\n"
-                    "Look at the current tabletop camera image and translate the user's Chinese instruction into a clear, "
-                    "unambiguous English robot task instruction (`english_task`) naming the exact colors, object types, and "
-                    "left/middle/right positions visible on the table.\n"
-                    "Preserve all explicit arm assignments, action timing, holds and constraints. Do not add steps.\n"
-                    "Reply ONLY with valid JSON (no markdown):\n"
-                    "{\"zh_summary\": \"一句话中文动作确认\", \"english_task\": \"...\"}"
-                )
-            }
+        prompt = (
+            f"User's robot task instruction: {txt}\n"
+            "Look at the current tabletop camera image and translate the user's Chinese instruction into a clear, "
+            "unambiguous English robot task instruction (`english_task`) naming the exact colors, object types, and "
+            "left/middle/right positions visible on the table.\n"
+            "Preserve all explicit arm assignments, action timing, holds and constraints. Do not add steps.\n"
+            "Reply ONLY with valid JSON (no markdown):\n"
+            "{\"zh_summary\": \"一句话中文动作确认\", \"english_task\": \"...\"}"
         )
-        res = self._call_gemini_grounding(parts)
+        if self._use_openai_voice():
+            res = self._call_openai_grounding(prompt, snap)
+        else:
+            parts: list[dict] = []
+            if snap:
+                parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(snap).decode("ascii")}})
+            parts.append({"text": prompt})
+            res = self._call_gemini_grounding(parts)
         return dict(
             transcript=txt,
             lang="zh",
@@ -1466,13 +1576,13 @@ def create_app(engine: _ConsoleBase) -> Flask:
     return app
 
 
-def _identity(port, stream_port, dry_boot, brain, tag, dual_preview=False, replans=0, dual_live=False, dual_sync=False):
+def _identity(port, stream_port, dry_boot, brain, tag, dual_preview=False, replans=0, dual_live=False, dual_sync=False, inspector=None):
     return dict(service="semcon-voice-v1", ui_port=port, stream_port=stream_port, dry_boot=dry_boot,
                 dual_preview=dual_preview, dual_live=dual_live, dual_sync=dual_sync,
                 replans=replans if dual_preview else 0,
                 arm_side="dual" if dual_sync else getattr(C, "ARM_SIDE", "left"),
                 drivers=C.DRIVERS, camera=RR.front_camera_key(),
-                brain_model=brain, inspector_model=C.INSPECTOR_MODEL, tag=tag)
+                brain_model=brain, inspector_model=inspector or C.INSPECTOR_MODEL, tag=tag)
 
 
 def _reuse_console(expected: dict) -> bool:
@@ -1517,6 +1627,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="SemCon Real-Robot Visual Voice & Live Task Console")
     ap.add_argument("--tag", default="voice_ui")
     ap.add_argument("--brain_model", default=None, help=RR.BRAIN_HELP)
+    ap.add_argument("--inspector_model", default=C.INSPECTOR_MODEL, help="Inspector VLM model (default: %(default)s)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--stream_port", type=int, default=8766)
     ap.add_argument("--right_stream_port", type=int, default=0)
@@ -1554,7 +1665,7 @@ def main() -> None:
     a.right_stream_port = right_port
     url = f"http://127.0.0.1:{a.port}"
     if _reuse_console(_identity(a.port, a.stream_port, a.dry_boot, a.brain_model, a.tag,
-                                a.dual_preview, a.replans, a.dual_live, a.dual_sync)):
+                                a.dual_preview, a.replans, a.dual_live, a.dual_sync, a.inspector_model)):
         print(f"[常驻复用] 已有匹配的控制台，保留当前任务与模型。{url}", flush=True)
         if not a.no_browser:
             webbrowser.open(url)
@@ -1566,7 +1677,8 @@ def main() -> None:
 def _serve_console(a, url: str) -> None:
     from werkzeug.serving import make_server
     opts = dict(tag=a.tag, ui_port=a.port, stream_port=a.stream_port,
-                right_stream_port=a.right_stream_port, brain_model=a.brain_model)
+                right_stream_port=a.right_stream_port, brain_model=a.brain_model,
+                inspector_model=a.inspector_model)
     if a.dual_preview:
         engine = DualPreviewEngine(**opts, replans=a.replans, dual_live=False)
     elif a.dual_sync:

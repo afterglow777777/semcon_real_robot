@@ -19,6 +19,7 @@ from upper.semcon_v22g.planner import GeminiBrain
 
 
 DEFAULT_BRAIN = "gpt-5.5"
+DEFAULT_INSPECTOR = "gpt-5.4-mini"
 GEMINI = "gemini-3.8-flash"
 SPLIT = "gemini-v22g"
 
@@ -45,15 +46,16 @@ class EntryTest(unittest.TestCase):
         with patch.dict(os.environ, SEMCON_REAL_CONFIG=str(old)):
             cfg = RR.load_config()
         self.assertEqual(cfg.BRAIN_MODEL, GEMINI)
-        self.assertEqual(cfg.INSPECTOR_MODEL, GEMINI)
+        self.assertEqual(cfg.INSPECTOR_MODEL, DEFAULT_INSPECTOR)
         self.assertEqual(cfg.V22G_PROFILE, RR.C.V22G_PROFILE)
         self.assertIsNone(cfg.SAM_ROI)
 
     def test_default_client_and_switch_to_single_stage(self):
-        self.assertEqual((RR.C.BRAIN_MODEL, RR.C.INSPECTOR_MODEL), (DEFAULT_BRAIN, GEMINI))
+        self.assertEqual((RR.C.BRAIN_MODEL, RR.C.INSPECTOR_MODEL), (DEFAULT_BRAIN, DEFAULT_INSPECTOR))
         legacy = RR.make_client(RR.C.BRAIN_MODEL, RR.C.INSPECTOR_MODEL)
         self.assertEqual(legacy.brain_model, DEFAULT_BRAIN)
-        client = RR.make_client(SPLIT, GEMINI, current=legacy)
+        self.assertEqual(legacy.inspector_model, DEFAULT_INSPECTOR)
+        client = RR.make_client(SPLIT, DEFAULT_INSPECTOR, current=legacy)
         self.assertIsInstance(client.remote, GeminiBrain)
         self.assertEqual(client.remote.client.brain_model, GEMINI)
         client.ask("inspector", "system", "user", [])

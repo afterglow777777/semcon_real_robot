@@ -201,8 +201,10 @@ DASHSCOPE_KEY_FILE = str(HERE / ".keys" / ".dashscope_api_key")
 DASHSCOPE_BASE_URL = os.environ.get("DASHSCOPE_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
 REMOTE_VLM_URL = "http://143.89.47.122:8788"
 REMOTE_VLM_TOKEN_FILE = str(HERE / ".keys" / ".qwen_vlm_token")
-BRAIN_MODEL = "gpt-5.5"                 # Clean GitHub V3 single-stage Brain via official OpenAI API (e.g. gpt-5.5 / gpt-5.4 / gpt-5.4-mini / gemini-3.8-flash)
-INSPECTOR_MODEL = "gemini-3.8-flash"     # Vertex AI Express global: gemini-3.8-flash (thinkingLevel="LOW")
+BRAIN_MODEL = "gpt-5.5"                 # Clean GitHub V3 single-stage Brain via official OpenAI API (e.g. gpt-5.5 / gpt-5.4 / gpt-5.4-mini)
+INSPECTOR_MODEL = "gpt-5.4-mini"        # Fast closed-loop visual + physical Inspector via official OpenAI API (e.g. gpt-5.4-mini / gpt-5.5)
+VOICE_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"  # OpenAI speech-to-text for Chinese/English/mixed voice commands
+VOICE_GROUND_MODEL = "gpt-5.4-mini"     # OpenAI scene-grounded voice/Chinese -> English instruction alignment
 
 # Only used with --brain_model v22g. Keep the model and its switchable LoRA on the server.
 V22G_HOST = os.environ.get("SEMCON_V22G_HOST", "isaac-xchenkp")

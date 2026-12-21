@@ -50,7 +50,8 @@ def load_config():
     spec.loader.exec_module(mod)
     # Existing cell files may predate split planning. Preserve explicit model choices and calibration.
     for name in (
-        "BRAIN_MODEL", "INSPECTOR_MODEL", "V22G_PROFILE", "V22G_HOST", "V22G_GPUS",
+        "BRAIN_MODEL", "INSPECTOR_MODEL", "VOICE_TRANSCRIBE_MODEL", "VOICE_GROUND_MODEL",
+        "V22G_PROFILE", "V22G_HOST", "V22G_GPUS",
         "OPENAI_KEY_FILE", "OPENAI_BASE_URL", "DASHSCOPE_KEY_FILE", "DASHSCOPE_BASE_URL",
     ):
         if not hasattr(mod, name):
