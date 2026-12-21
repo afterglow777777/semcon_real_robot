@@ -47,7 +47,8 @@ def hull(frame: str, name: str, V) -> dict:
     H = ConvexHull(np.asarray(V, float))
     Vh = H.points[H.vertices]
     c = Vh.mean(0)
-    return dict(body=frame, name=name, A=H.equations[:, :3], b=H.equations[:, 3], V=Vh, c=c,
+    dof = 0 if frame == "base_link" else (int(frame[4]) if frame.startswith("link") and frame[4:].isdigit() else 6)
+    return dict(body=frame, name=name, dof=dof, A=H.equations[:, :3], b=H.equations[:, 3], V=Vh, c=c,
                 R=float(np.linalg.norm(Vh - c, axis=1).max()))
 
 
@@ -91,6 +92,25 @@ class RobotModel:
         F2[:3, 3] -= half * G[:3, 0]
         return dict(out, G=G, F1=F1, F2=F2)
 
+    def frames_and_joints(self, q, open_w: float = 0.04) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+        """Return (frames dict, 6x3 joint axis origins O, 6x3 joint unit Z-axes Z) in base frame."""
+        T, out = np.eye(4), {}
+        O = np.empty((len(LINKS), 3), dtype=float)
+        Z = np.empty((len(LINKS), 3), dtype=float)
+        for idx, (name, A, B, qi) in enumerate(zip(LINKS, self.pre, self.post, q)):
+            J = T @ A
+            O[idx] = J[:3, 3]
+            Z[idx] = J[:3, 2]
+            T = J @ rotz(float(qi)) @ B
+            out[name] = T
+        G = T @ self.T_tool
+        half = float(np.clip(0.5 * open_w, HALF_MIN, HALF_MAX))
+        F1, F2 = G.copy(), G.copy()
+        F1[:3, 3] += half * G[:3, 0]
+        F2[:3, 3] -= half * G[:3, 0]
+        out.update(G=G, F1=F1, F2=F2)
+        return out, O, Z
+
     def fk(self, q) -> np.ndarray:
         T = np.eye(4)
         for A, B, qi in zip(self.pre, self.post, q):
@@ -108,3 +128,33 @@ class RobotModel:
         G = T @ self.T_tool
         Z, O = np.array(ax), np.array(org)
         return G, np.vstack([np.cross(Z, G[:3, 3] - O).T, Z.T])
+
+    @staticmethod
+    def clean_se3(T_in) -> np.ndarray:
+        """Project rotation block onto exact SO(3) (det=+1) and enforce homogeneous bottom row."""
+        T = np.array(T_in, dtype=np.float64, copy=True)
+        R = T[..., :3, :3]
+        U, _, Vt = np.linalg.svd(R)
+        R_so3 = U @ Vt
+        if R_so3.ndim == 2:
+            if np.linalg.det(R_so3) < 0.0:
+                U[:, -1] *= -1.0
+                R_so3 = U @ Vt
+        else:
+            neg = np.linalg.det(R_so3) < 0.0
+            if np.any(neg):
+                U[neg, :, -1] *= -1.0
+                R_so3 = U @ Vt
+        T[..., :3, :3] = R_so3
+        T[..., 3, :] = [0.0, 0.0, 0.0, 1.0]
+        return np.ascontiguousarray(T)
+
+    def build_ufca_solver(self, ufca_cls=None):
+        """Construct UfcaIKC directly from this RobotModel (single source of truth in q_kin coordinates)."""
+        if ufca_cls is None:
+            from ufca_ik import UfcaIKC as ufca_cls
+        B = self.clean_se3(self.pre[0])
+        Fs = [self.clean_se3(b @ a) for b, a in zip(self.post, [*self.pre[1:], self.T_tool])]
+        solver = ufca_cls(B, Fs)
+        solver.settle()
+        return solver

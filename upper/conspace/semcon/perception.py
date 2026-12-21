@@ -45,6 +45,11 @@ def load_obs(cap: dict, table_z: float) -> Obs:
     Pw, valid = GR.backproject(depth, K, T_t_cam)
     valid = valid & (depth > 0.15) & (depth < 2.2)
     sm = None
+    if "self_mask" in d:
+        sm = np.asarray(d["self_mask"], dtype=bool)
+        if sm.shape != depth.shape:
+            raise ValueError("recorded self mask does not match the depth frame")
+    d.close()
     if cap.get("self_mask_b64"):
         bits = np.unpackbits(np.frombuffer(base64.b64decode(cap["self_mask_b64"]), np.uint8))
         sm = bits[: depth.size].reshape(depth.shape).astype(bool)

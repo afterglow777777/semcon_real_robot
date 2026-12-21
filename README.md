@@ -1,5 +1,54 @@
 # SemCon 真机版（reBot B601-RS + gripper_cheap + D435i + D405）
 
+## 当前入口与离线回放
+
+**默认采用两阶段 Gemini。** [当前规划、回放与使用边界](SYSTEM_PIPELINE_zh.md)说明了分割、物体系跟踪、Inspector 物理反馈和双臂规划。[耗时与限速](SPEED_AUDIT_zh.md)区分历史实机、离线测试和配置值。[早期架构审查](ARCHITECTURE_REVIEW_zh.md)保留了触发整改的现场问题。
+
+`run_real.py` 和 `voice_ui.py` 的默认模型为 `gemini-v22g`，Gemini 3.8 Flash 先给文字动作，再根据 RGB-D 候选图册或整图框定位。Inspector 使用 Gemini。显式指定 `--brain_model gemini-3.8-flash` 可以使用旧单阶段模式，`--brain_model v22g` 会通过 SSH 请求服务器加载 30B 和 LoRA。
+
+### 双臂实机联动（现场调试入口）
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\smuac\Desktop\brain\semcon_real_robot-main'
+.\run_voice_ui.ps1 --dual_live
+```
+
+打开 [语音控制台](http://127.0.0.1:8765)，核对标题“双臂实机联动”。启动仅打开前相机、预热模型。点击“连接并使能双臂”才接通两路电机。**接通前须现场核对左 can1、右 can0、右腕 J6 零偏 −π、两爪空置、工作区清空和硬件急停。** 相邻工程的通道配置相反，不能靠自动探测识别左右臂。存在疑问时保持未连接。
+
+连接后用语音或文字输入任务，点击“规划并预演”。核对本拍和现场后再点击“实机执行本拍”。两臂可以对不同物体同时动作，支持一臂等待，不支持两手共同承载一个物体。实机初始限速为 0.15 rad/s，每拍独立确认。**尚未完成双臂硬件联调。** [接入流程与未覆盖的风险](SYSTEM_PIPELINE_zh.md)列出了软件停止、位置和反馈检查的边界。切换模式前须检查实物支撑与夹持，并在原页面点击“退出”。
+
+### 用前置相机做双臂预演
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\smuac\Desktop\brain\semcon_real_robot-main'
+.\run_voice_ui.ps1 --dual_preview
+```
+
+打开 [语音控制台](http://127.0.0.1:8765)，确认标题为“双臂规划与预演”。用语音或文字描述任务，确认内容后点击“双臂规划与预演”。双臂模式只连接 D435i，不启用机械臂、夹爪、CAN 或腕部相机。视频实时刷新，每次提交取一帧新的 RGB-D 做规划。可查看左右臂节拍和通过联合检查的首拍回放。模拟从双臂拍照位、空爪开始，不读取实际关节角。不确定两臂姿态时请保持剔除点云的选项未勾选。使用语音或提交任务将向 Gemini 发送相应的音频、任务和图像。点击“退出”释放相机。
+
+不带参数的 `run_voice_ui.ps1` 仍会启动单臂实机，可能回零和张爪。仅预演时请保留 `--dual_preview`，单臂的 `--dry_boot` 涉及设备初始化。**如果夹爪可能持物，不要通过重启解除暂停**，真机启动流程仍可能回零和张爪。新控制逻辑未经真机验证。
+
+### 离线回放与测试
+
+在配置好本项目依赖和本地 SAM 2.1 权重的环境中，从项目根目录运行以下命令。它们不会启动机械臂、相机、云端模型或服务器模型。
+
+```powershell
+python -m unittest discover -s tests -p "test_*.py" -v
+python tools/replay_v22g.py runs/dry_green_out/1220_150958/obs_s00.npz --task "Take the green mint tin out of the white box and put it on the table" --responses tests/v22g_example_answers.json
+```
+
+第二条命令用录制的 RGB-D 帧、真实 SAM 分割和预设的两阶段回答，只验证第一拍到 V3 编译。此次回放得到 5 个候选，裁剪图 2 对应原分割 4，目标共 5,984 点。输出包含 [编号图册](runs/v22g_replay/1220_165659/candidates_00.jpg)和[编译记录](runs/v22g_replay/1220_165659/replay.json)。每次重跑会分配新目录。仅传入观测文件可单独检查图册。将 `--responses` 及文件名替换为 `--brain_model gemini-v22g` 会向 Gemini 发送图像并产生 API 调用。
+
+双臂离线回放使用已保存的前相机观测。以下例子按照拍摄时双臂均处于拍照位的假设重建自身掩码。对于姿态未知的录像，去掉 `--recorded-at-photo`。
+
+```powershell
+python tools/replay_dual.py runs/voice_ui/1220_140904/obs_s00.npz --task "Lift both green tins" --responses tests/dual_tins_answers.json --recorded-at-photo
+```
+
+## 早期部署记录
+
+以下保留最初移植时的说明，部分内容已经过期。当前项目已有驱动，上层也已修改。`tests/check_interface.py` 引用了已移除的 `open_real` 接口，不能用于验证当前版本。
+
 仿真评测里正在跑的闭环，换成真机硬件。上层一行没改，换掉的是最底下的 worker，以及 TaskGeo 抓取的计算方式（改到 GPU 上算，方法不变）。
 
 ```

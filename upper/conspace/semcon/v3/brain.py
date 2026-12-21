@@ -160,9 +160,35 @@ class Scene:
         u, v = int(num(uv[0], 0, Wd - 1, what)), int(num(uv[1], 0, H - 1, what))
         s = np.s_[max(0, v - 2):v + 3, max(0, u - 2):u + 3]
         P = self.obs.Pw[s][self.obs.valid[s]]
-        if len(P) == 0:
-            raise BeatError(f"{what}: no depth is measured at {list(uv)}")
-        return np.median(P, axis=0)
+        if len(P) > 0:
+            return np.median(P, axis=0)
+
+        # RealSense stereo depth hole fallback (e.g. bright white container interior or specular spot):
+        # find local surface height z from expanding neighborhood rings and intersect exact camera ray (u, v) with z!
+        z_est = None
+        for rad in (8, 18, 35, 65):
+            sr = np.s_[max(0, v - rad):min(H, v + rad + 1), max(0, u - rad):min(Wd, u + rad + 1)]
+            Pr = self.obs.Pw[sr][self.obs.valid[sr]]
+            if len(Pr) >= 8:
+                z_est = float(np.percentile(Pr[:, 2], 40))
+                break
+        if z_est is None:
+            z_est = 0.005  # calibrated table surface fallback in table-shifted frame
+
+        K = self.obs.K
+        fx, fy, cx, cy = (
+            (float(K["fx"]), float(K["fy"]), float(K["cx"]), float(K["cy"]))
+            if isinstance(K, dict)
+            else (float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2]))
+        )
+        T_tc = np.asarray(self.obs.T_t_cam, dtype=np.float64)
+        dc = np.array([(u - cx) / fx, (v - cy) / fy, 1.0], dtype=np.float64)
+        dt = T_tc[:3, :3] @ dc
+        if abs(float(dt[2])) > 1e-5:
+            t_hit = (z_est - float(T_tc[2, 3])) / float(dt[2])
+            if 0.10 < t_hit < 2.0:
+                return T_tc[:3, 3] + t_hit * dt
+        raise BeatError(f"{what}: no depth is measured at {list(uv)}")
 
     def shift(self, d, what: str) -> np.ndarray:
         if not d:

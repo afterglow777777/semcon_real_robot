@@ -274,9 +274,10 @@ class GpuPlanner:
     """voxel (m): keep one point per cell of this size before anything else. None = all points, as the original. 0.0015 makes the time
     nearly independent of the camera resolution, but the answers are then no longer the original's."""
 
-    def __init__(self, checkpoint, device="cuda", model_batch=16, *, voxel=None, sync_timers=False, **kw):
+    def __init__(self, checkpoint, device="cuda", model_batch=16, *, voxel=None, completion=True, sync_timers=False, **kw):
         self.ref = ORIGINAL(checkpoint, device=device, model_batch=model_batch, **kw)
         self.cfg, self.dev, self.voxel, self.sync = self.ref.cfg, torch.device(device), voxel, sync_timers
+        self.completion = bool(completion)
         self.net = Net(self.ref.model)
         self.sign = torch.tensor(self.ref.sign, dtype=F64, device=self.dev)
         self.norm = float(self.cfg["norm_scale"])
@@ -713,15 +714,59 @@ class GpuPlanner:
             nb = torch.where((tier == 1) & (occ > 0.2), torch.full_like(base, 2.0), base)
             final = torch.where(tier < 4, nb + dl.clamp(max=0) + dl.clamp(min=0) * (1 - occ), score)
             good = alive & ~veto & torch.isfinite(final)
-        return dict(c=c, act=act, score=final, good=good, tier=tier, occ=occ, n_jobs=len(jobs), n_need=len(need))
+        return dict(c=c, act=act, score=final, good=good, tier=tier, occ=occ, n_jobs=len(jobs),
+                    n_need=len(need) if self.completion else 0)
 
     def patch(self, need, c, P, C, gid, keep, p, cw, con, ang, cap, vg, jaw, enc, lat, rngs, cam, pid, S):
-        """Completion of hidden surface (phase B) and rich_contact.rich_patch_score, for tier 1 candidates."""
+        """Completion of hidden surface (phase B) and rich_contact.rich_patch_score, for tier 1 candidates.
+        When self.completion is False, skips virtual hidden-surface completion queries while keeping the
+        full observed-surface IRLS contact-patch fitting, support area, mass, and learned gate score."""
         dev, I = self.dev, len(need)
         G = len(c)
         back = torch.full((G,), -1, device=dev)
         back[need] = torch.arange(I, device=dev)
         sel = back[gid] >= 0
+        if not self.completion:
+            ks = (sel & keep).nonzero()[:, 0]
+            X, g = C[ks], back[gid[ks]]
+            rel = (p[ks, None] * cw[ks]).clamp(0, 1)
+            SI = lambda v, k: torch.zeros((I, *v.shape[1:]), dtype=F64, device=dev).index_add_(0, k, v)      # noqa: E731
+            cn, mid = con[need], con[need][:, :, 0].mean(1)
+            box, sig = self.t(PP.BOX_M), self.t(PP.SIGMA_M)
+            inp = (X[:, 1].abs() <= geo.PAD_WIDTH / 2) & (X[:, 2].abs() <= geo.PAD_DEPTH / 2)
+            sup = []
+            for j in (0, 1):
+                d = X - cn[g, j]
+                use = (
+                    (d.abs() <= box).all(1)
+                    & inp
+                    & (d[:, 0].abs() <= cap[need][g])
+                    & ((X[:, 0] <= mid[g]) if j == 0 else (X[:, 0] >= mid[g]))
+                )
+                k = use.nonzero()[:, 0]
+                gk, Pk = g[k], X[k]
+                Kw = torch.exp(-0.5 * ((d[k] / sig) ** 2).sum(1))
+                w0 = rel[k, j].clamp(0, 1) * Kw
+                km, pm, num = SI(Kw, gk), SI(w0, gk), torch.bincount(gk, minlength=I)
+                w = w0
+                ev = None
+                for _ in range(PP.IRLS_ITERS):
+                    ws = SI(w, gk).clamp_min(1e-300)
+                    m = SI(w[:, None] * Pk, gk) / ws[:, None]
+                    zc = Pk - m[gk]
+                    ev, nrm, _ = eig3(SI((w[:, None] * zc)[:, :, None] * zc[:, None, :], gk) / ws[:, None, None])
+                    w = w0 / (1.0 + ((zc * nrm[gk]).sum(1).abs() / PP.ROBUST_TAU_M) ** 2)
+                neff = pm ** 2 / SI(w0 * w0, gk).clamp_min(1e-12)
+                s = (
+                    pm
+                    / km.clamp_min(1e-300)
+                    * (km / PP.MASS_REF).clamp(max=1)
+                    * (ev[:, 1].clamp_min(0).sqrt() / PP.SPREAD_REF_M).clamp(max=1)
+                )
+                sup.append(torch.where((num >= 4) & (km >= 1e-9) & (pm >= 1e-9) & (neff >= 4), s, torch.zeros_like(s)))
+            mu = torch.tan(torch.deg2rad(ang[need])).amax(1)
+            gate_ = torch.sigmoid(lat[need].clamp(-10, 10).amin(1))
+            return torch.minimum(*sup) * (1.1 - mu).clamp(0, 0.9) * gate_
         wi = back[gid[sel]]
         # spacing of the observation in each window (nearest neighbour in the whole cloud)
         nn = nearest_other(cam)
@@ -924,6 +969,6 @@ class GpuPlanner:
         return out
 
 
-def install(voxel=None):
+def install(voxel=None, *, completion=True):
     """Let conspace/sim/grounding.TaskGeoGrasp, which is not modified, build this planner instead of the original."""
-    rgi.FastRGIPlanner = lambda *a, **k: GpuPlanner(*a, voxel=voxel, **dict(k, sync_timers=False))
+    rgi.FastRGIPlanner = lambda *a, **k: GpuPlanner(*a, voxel=voxel, completion=completion, **dict(k, sync_timers=False))

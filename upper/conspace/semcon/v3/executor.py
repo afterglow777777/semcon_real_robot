@@ -67,9 +67,14 @@ class Constraints:
         if not self.off(T, width)[0]:
             self.rejected["too close to something to stay off"] += 1
             return False, "stay_off"
+        half_span = min(0.042, max(0.5 * float(width) + 0.005, 0.015))
+        z_pad_min = max(0.011, float(T[2, 3]) - 0.011)
         for n, P in self.leave:
-            Q = np.abs((P - T[:3, 3]) @ T[:3, :3])
-            if int(((Q[:, 0] < 0.045) & (Q[:, 1] < 0.010) & (Q[:, 2] < 0.015)).sum()) > 4:
+            P_hi = P[P[:, 2] >= z_pad_min] if len(P) else P
+            if len(P_hi) <= 4:
+                continue
+            Q = np.abs((P_hi - T[:3, 3]) @ T[:3, :3])
+            if int(((Q[:, 0] < half_span) & (Q[:, 1] < 0.010) & (Q[:, 2] < 0.014)).sum()) > 6:
                 self.rejected[f"'{n}' would be between the fingers too"] += 1
                 return False, "leave_behind"
         return True, None
@@ -308,6 +313,12 @@ class Executor:
         r = self.call(cmd="set_down", held_pts_tcp=np.round(held.pts, 4).tolist(), env_pts_w=env, mu=held.mu,
                       place=dict({k: place[k] for k in ("point", "toward", "enter")}, end_local=held_dir(log, T, place)))
         log["set_down"] = r
+        if r.get("transport"):
+            log["transport"] = r["transport"]
+        if r.get("review_required"):
+            log["review_required"] = True
+            return Outcome(False, r.get("why") or "placement requires review",
+                           held if r.get("holding") else None, log, True)
         if not r["ok"]:
             if not r.get("holding"):
                 self.call(cmd="leave")
@@ -316,7 +327,10 @@ class Executor:
         said += f"brought to the point, lowered until {r['by']}, {r['off_mm']} mm beside the aim"
         if beat.hand == "hold":
             return self.end(True, said + "; still holding it", held, log, env, tag)
-        self.call(cmd="leave")
+        release = log["leave"] = self.call(cmd="leave")
+        if not release.get("ok"):
+            log["review_required"] = True
+            return Outcome(False, "release or retreat not confirmed", None, log, True)
         return self.end(True, said + "; let go", None, log, env, tag)
 
     def trajectory(self, beat, held, env, log, tag, said) -> Outcome:
@@ -362,8 +376,18 @@ def where(r, dirs) -> str:
 
 
 def opening(beat, c) -> float:
-    """How far the hand is open on the way in: the width TaskGeo predicts for this contact and 1 cm on each side."""
-    return float(min(0.090, c["width"] + 0.020)) if beat.contact == "two_finger" else 0.010
+    """How far the hand opens on approach: +18 mm inside tight cavities/sub-parts, +28 mm (min 52 mm for >=20 mm objects) on open tabletop."""
+    if beat.contact != "two_finger":
+        return 0.010
+    src = c.get("src", "")
+    w = float(c["width"])
+    in_tight = (
+        (src == "cavity_obb_top" and bool(getattr(beat, "_clean_cavity_boxes", None)))
+        or src in ("center_waist_bridge", "tall_flange_pinch")
+    )
+    if in_tight:
+        return float(min(0.085, w + 0.018))
+    return float(min(0.085, max(w + 0.028, 0.052 if w >= 0.020 else w + 0.024)))
 
 
 def held_dir(log, T_now, place) -> list:

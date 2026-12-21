@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""Accelerated SemCon v3 + Gemini 3.8 Flash + Lookahead Constraint Compiler + Plan-Driven Tactile Spec.
+"""Clean SemCon v3 Executor & Episode Runner aligned with upstream GitHub (codex/sim-acceleration-review).
 
-100% isolated in /home/xchenkp/semcon_er2_v3 (read-only reuse of /home/xchenkp/conspace).
-Key capabilities:
-  1. LookaheadConstraintCompiler: backward-propagates next-beat (keep) enter/orient/line/turn/place
-     constraints directly into TaskGeo's feasible hook & reach() joint feasibility check.
-  2. TactileTargetSpec: selects tactile target_mode (precision_hold / anti_slip_carry / torque_hold /
-     push_to_stop / press_to_threshold) + estimated tactile values from the plan, drives the low-level
-     force controller, and audits measured vs expected tactile telemetry for Inspector & replanning.
-  3. General geometric pose unlock: downward-tilted fingertip push pitch fan (0/25/45/65 deg) +
-     robust core-body side grasps for horizontal cavity insertion.
-  4. High-speed execution: single-pass 32x20 SAM 2.1, cached front TaskGeo, tiered top-12 reach,
-     adaptive wrist look (forced on retries/cavities/articulated), direct Vertex AI pooled client.
+Core pipeline (zero ad-hoc per-object grasp/retry hacks):
+  1. Single-pass SAM 2.1 grid segmenter (`FastEverything`).
+  2. Pure TaskGeo two-finger grasp planner + tilted fingertip push (`unlocked_query`) + top-k lookahead reach (`tiered_usable`).
+  3. Clean static execution (`exec_path` + `move_linear` + `squeeze` + `lift_off` + `move_held`), OR optional
+     `ONLINE_FOLLOW` (`follow_grasp`) closed-loop tracking when enabled.
+  4. Single-stage Brain (`gemini-3.8-flash` / OpenAI GPT / DashScope) + Inspector closed-loop replanning,
+     with optional `planner` hook preserved for dual-arm / v22g modes.
 """
 from __future__ import annotations
 
@@ -46,10 +42,13 @@ from lookahead_tactile import (
     audit_tactile_execution,
     compile_lookahead_constraints,
     compile_tactile_spec,
-    generate_robust_side_grasps,
 )
 
 MAX_SEGS = 45
+
+
+def _get_object_tracker():
+    return None
 
 
 class FastEverything:
@@ -120,7 +119,7 @@ class FastEverything:
 
 
 def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = True):
-    """Patch v3 Executor with Lookahead Constraints, Tactile Target Spec, Pitch-Fan Push & Fast Caching."""
+    """Patch v3 Executor cleanly matching upstream GitHub (pure TaskGeo + Lookahead + Tactile + optional ONLINE_FOLLOW)."""
     from conspace.sim.contact_geometry import surface_normals
     from semcon.held import fps_points
     from semcon.perception import env_points_w, load_obs, target_points_w, to_world
@@ -141,11 +140,6 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
         is_horiz_place = (
             (lc is not None and lc.prefer_side)
             or (beat.traj.get("kind") == "to_point" and abs(float(beat.traj["enter"][2])) < 0.75)
-        )
-        prefer_body_w = float(getattr(lc, "prefer_body_width_m", 0.0) or 0.0)
-        enter_v = (
-            lc.enter_vec if (lc is not None and lc.enter_vec is not None)
-            else (beat.traj["enter"] if beat.traj.get("kind") == "to_point" else np.array([0.0, 1.0, 0.0]))
         )
 
         out, info = [], {}
@@ -182,7 +176,7 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
         return sorted(out, key=lambda x: x["key"]), info
 
     def tiered_usable(beat, cands, obj, env, place):
-        # Lookahead joint reachability: if beat0 is hold and beat1 (keep) has a destination/traj, check it jointly!
+        # Lookahead joint reachability: if beat0 is hold and beat1 (keep) has a destination/traj, check it jointly.
         lc = getattr(beat, "_lookahead", None)
         eff_place = place
         if eff_place is None and lc is not None and lc.joint_place is not None:
@@ -196,43 +190,20 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
                 return r1
         r_all = orig_usable(beat, cands, obj, env, eff_place)
         if not r_all.get("ok") and eff_place is not place:
-            # If joint lookahead place check rejected all grasps, fall back to beat0-only check
             return orig_usable(beat, cands, obj, env, place)
         return r_all
 
     def smart_look(beat, obs, cands, sel, obj_w_env, log, tag, *, force_wrist: bool = False):
         t0 = time.time()
-        lc = getattr(beat, "_lookahead", None)
-        if (
-            adaptive_wrist
-            and not force_wrist
-            and not getattr(ex, "_last_failed", False)
-            and not (lc is not None and lc.prefer_side)
-            and sel.get("ok")
-            and sel.get("selected")
-        ):
-            best_s = sel["selected"][0]
-            best_c = cands[best_s["i"]]
-            score = -float(best_c["key"][0]) if len(best_c["key"]) == 1 else -float(best_c["key"][-1])
-            n_reg = len(beat.region) if beat.region is not None else len(beat.obj)
-            is_cavity_or_artic = (
-                beat.traj.get("kind") in ("line", "turn")
-                or (beat.traj.get("kind") == "to_point" and abs(float(beat.traj["enter"][2])) < 0.75)
+        # Skip wrist_look when calibrated front D435i already produced valid reachable grasps (adaptive_wrist=True).
+        if adaptive_wrist and not force_wrist and sel.get("ok") and sel.get("selected"):
+            log["look"] = dict(
+                ok=False,
+                skipped=True,
+                why=f"fast_skip_front_ok(n_sel={len(sel['selected'])})",
+                wrist_s=0.0,
             )
-            if (
-                not is_cavity_or_artic
-                and float(best_s.get("share", 0.0)) >= 0.999
-                and score >= 2.8
-                and n_reg >= 600
-                and len(sel["selected"]) >= 2
-            ):
-                log["look"] = dict(
-                    ok=False,
-                    skipped=True,
-                    why=f"fast_skip_front_ok(score={score:.2f},n_reg={n_reg},n_sel={len(sel['selected'])})",
-                    wrist_s=0.0,
-                )
-                return None
+            return None
 
         order = [np.asarray(s["T_con"], float) for s in sel["selected"][:2]] or [
             np.asarray(ex.up(c["T"]), float) for c in cands[:2]
@@ -296,6 +267,31 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
         return Look("target", r["name"], o, {}, reg_center), part, own
 
     def fast_contact(beat, obs, place, env, log, tag):
+        live = bool(
+            getattr(ex, "online_follow", False)
+            and not getattr(ex, "preview", False)
+            and beat.contact == "two_finger"
+        )
+        if not live:
+            return contact_body(beat, obs, place, env, log, tag, False)
+        follow_started = False
+        try:
+            from semcon_components.online_follow.hardware import start_from_obs
+            start_from_obs(ex, beat, obs)
+            follow_started = True
+        except Exception as exc:  # noqa: BLE001
+            log["online_follow_seed_skipped"] = str(exc)
+            follow_started = False
+        try:
+            return contact_body(beat, obs, place, env, log, tag, follow_started)
+        finally:
+            if follow_started:
+                try:
+                    ex.call(cmd="follow_stop")
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def contact_body(beat, obs, place, env, log, tag, live: bool):
         lim = Constraints(beat)
         t_tg0 = time.time()
         cands_front, info_front = ex.query(beat, [("front", obs, beat.region, beat.obj)], lim)
@@ -308,7 +304,7 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
 
         cands, info = cands_front, dict(info_front)
         obj = beat.obj
-        if cands_front:
+        if cands_front and not live:
             lk = smart_look(beat, obs, cands_front, sel, env + tgt, log, tag)
             if lk is not None:
                 f = fuse(obs, [lk[0]])
@@ -351,20 +347,31 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
                 + where(sel, obs.dirs),
                 None, log, env, tag, moved=False,
             )
-        for s in sel["selected"]:
-            pp = ex.call(
+
+        grasp = beat.contact == "two_finger"
+        s = None
+        pp = None
+        for s_try in sel["selected"]:
+            c_try = cands[s_try["i"]]
+            s_open_w = float(s_try.get("open_w", opening(beat, c_try)))
+            if grasp and s_open_w <= float(c_try.get("width", 0.0)) + 0.004:
+                continue
+            pp_try = ex.call(
                 cmd="plan_path",
-                q_goal=s["q_pre"],
-                open_w=opening(beat, cands[s["i"]]),
+                q_goal=s_try["q_pre"],
+                open_w=s_open_w,
                 env_pts_w=env + tgt,
                 col_tol_mm=3.0,
             )
-            if pp["ok"]:
+            if pp_try["ok"]:
+                s = s_try
+                pp = pp_try
                 break
-        else:
+        if pp is None or s is None:
             return ex.end(False, said + "; the arm finds no free path to the ones it could reach", None, log, env, tag, moved=False)
 
         c = cands[s["i"]]
+        eff_open_w = float(s.get("open_w", opening(beat, c)))
         log["chosen"] = dict(
             rank=s["i"], of=len(cands), view=c["view"], source=c["src"], share=s["share"],
             T=np.round(s["T_con"], 3).tolist(),
@@ -375,26 +382,73 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
                 f"[{z @ D['right']:.1f}, {z @ D['forward']:.1f}, {z[2]:.1f}]"
         if s["share"] < 0.999:
             said += f"; from no contact can the arm do the whole trajectory, from this one {100 * s['share']:.0f}%"
-        ex.call(cmd="open_gripper", width_m=opening(beat, c))
+        try:
+            ex.call(
+                cmd="set_grasp_overlay",
+                T_con=s["T_con"],
+                T_pre=s["T_pre"],
+                open_w=eff_open_w,
+                label=str(beat.name or ""),
+                kind="grasp",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        ex.call(cmd="open_gripper", width_m=eff_open_w)
 
         tspec = getattr(beat, "_tactile_spec", None)
-        grasp = beat.contact == "two_finger"
         approach_stop_n = float(tspec.stop_force_n) if tspec is not None else (8.0 if grasp else 1.5)
-        for req in (
-            dict(cmd="exec_path", path=pp["path"], seconds=max(0.8, 0.4 * len(pp["path"]))),
-            dict(cmd="move_linear", T=s["T_con"], seconds=0.6, stop_force_n=approach_stop_n),
-        ):
-            r = ex.call(**req)
-            if not r.get("ok", True):
+        follow = None
+        if live:
+            r = ex.call(
+                cmd="follow_grasp",
+                target=s["T_con"],
+                pre=s["T_pre"],
+                path=pp["path"],
+                env=env,
+                obj=ex.world(obj),
+                width=float(c["width"]),
+                jaw=eff_open_w,
+                force=approach_stop_n,
+                grip=beat.touch["grip_n"],
+                cap=beat.touch["max_n"],
+                off=[(n, np.asarray(x).tolist()) for n, x in beat.stay_off],
+                leave=[(n, np.asarray(x).tolist()) for n, x in beat.leave],
+            )
+            log["online_follow"] = r
+            if not r.get("ok"):
                 log["blocked"] = r
-                ex.call(cmd="leave")
-                return ex.end(False, f"{said}; {r.get('detail')} on the way to it", None, log, env, tag)
+                err_txt = str(r.get("error", "online approach stopped"))
+                if os.environ.get("SEMCON_AUTO_ZERO_ON_ERROR", "1").strip().lower() not in ("0", "false", "no"):
+                    try:
+                        ex.call(cmd="retract_ready", open_hand=False, force=True)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if "motor fault" in err_txt.lower() or "not responding" in err_txt.lower():
+                    from semcon.v3.executor import Outcome
+                    log["review_required"] = True
+                    return Outcome(False, f"{said}; {err_txt}", None, log, True)
+                return ex.end(False, f"{said}; {err_txt}", None, log, env, tag, moved=True)
+            follow = r
+            D_obj = np.asarray(follow["delta"], float)
+            obj = (to_world(obj, ex.tz) @ D_obj[:3, :3].T + D_obj[:3, 3]) - [0, 0, ex.tz]
+            log["chosen"]["T"] = follow["goal"]
+        else:
+            for idx_req, req in enumerate((
+                dict(cmd="exec_path", path=pp["path"], seconds=max(0.8, 0.4 * len(pp["path"]))),
+                dict(cmd="move_linear", T=s["T_con"], seconds=0.6, stop_force_n=approach_stop_n),
+            )):
+                r = ex.call(**req)
+                if not r.get("ok", True):
+                    log["blocked"] = r
+                    if idx_req > 0:
+                        ex.call(cmd="leave")
+                    return ex.end(False, f"{said}; {r.get('detail')} on the way to it", None, log, env, tag, moved=(idx_req > 0))
 
         T = np.asarray(ex.call(cmd="state_public")["tcp"], float)
         pts = (to_world(obj, ex.tz) - T[:3, 3]) @ T[:3, :3]
         held = Held(beat.name, fps_points(pts[:: max(1, len(pts) // 3000)], 300), beat.touch["friction"])
         if grasp:
-            g = ex.call(cmd="squeeze", f_target=beat.touch["grip_n"], f_cap=beat.touch["max_n"])
+            g = follow["squeeze"] if live else ex.call(cmd="squeeze", f_target=beat.touch["grip_n"], f_cap=beat.touch["max_n"])
             log["squeeze"] = g
             said += f"; closed: pads feel {g['pads_n'][0]} and {g['pads_n'][1]} N, opening {g['width_mm']} mm" + (
                 f" (you expected {beat.touch['width_mm']})" if beat.touch.get("width_mm") is not None else ""
@@ -420,7 +474,6 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
     ex.end = tracked_end
     ex.contact = fast_contact
     return ex
-
 
 
 def _active_wrist_reobserve(sim, obs, table_z: float, uv: list[int] | None, out_dir: Path, tag: str) -> Path | None:
@@ -458,24 +511,40 @@ def _active_wrist_reobserve(sim, obs, table_z: float, uv: list[int] | None, out_
     Image.fromarray(o.rgb).save(out_p, quality=92)
     return out_p
 
-def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instruction, table_z, out_dir, budget):
-    """Episode loop with Objective Active Observation + Continuous Physical Monitor gating DeepSeek Inspector."""
+
+def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instruction, table_z, out_dir, budget,
+                                  *, planner=None, preview=False):
+    """Clean upstream GitHub V3 episode loop (with optional `planner` hook for dual-arm / v22g)."""
     from semcon.perception import load_obs
     from semcon.v3.brain import BRAIN_SYSTEM, BeatError, INSPECT_SYSTEM, Result, Scene, compile_beat, parse_json, plain
 
+    from inspector_feedback import physical_feedback, inspector_prompt, validate_verdict, physical_findings
+    from upper.semcon_v22g.frame import Frame
+
     def picture(n: int):
+        started = time.perf_counter()
         o = load_obs(sim.call(dict(cmd="capture", tag=f"s{n:02d}")), table_z)
         p = out_dir / f"s{n:02d}.jpg"
         Image.fromarray(o.rgb).save(p, quality=92)
-        return o, p
+        return o, p, round(time.perf_counter() - started, 4)
 
+    def inspect(step, question, images, label="inspector"):
+        start = time.perf_counter()
+        response = ask("inspector", INSPECT_SYSTEM, question, images)
+        step["timings"][label + "_s"] = round(time.perf_counter() - start, 4)
+        return validate_verdict(response.get("text"))
+
+    def final_evidence():
+        return "\n".join(f"Effect: {effect}" + inspector_prompt(data) for effect, data in receipts)
+
+    receipts = []
     res = Result(instruction)
     history, findings = [], []
     held, note, bad, n, scene, close, n_reobs, final_checks, last_uv = None, "", 0, 0, None, None, 0, 0, None
-    obs, pic = picture(0)
+    obs, pic, capture_s = picture(0)
+    frame = None
     pic0 = pic
 
-    # Objective Active Observation at Step 0: if initial view is blurred/foggy/dark/sparse, take wrist close-up first!
     q0 = check_obs_quality(obs)
     if q0["unreliable"]:
         cp0 = _active_wrist_reobserve(sim, obs, table_z, None, out_dir, "reobs_init")
@@ -488,11 +557,18 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
         if res.n_beats >= budget.max_beats or res.n_brain_calls >= budget.max_brain_calls or bad >= 3:
             res.stop_reason = "three unusable answers in a row" if bad >= 3 else "budget"
             break
+        timing = {}
         if scene is None:
-            masks = everything(obs.rgb)
+            timing["capture_s"] = capture_s
             sp = out_dir / f"s{n:02d}_seg.jpg"
-            draw(obs.rgb, masks).save(sp, quality=92)
-            scene = Scene(obs, masks, sam)
+            if planner is not None:
+                frame = Frame(obs, n, everything, draw, out_dir)
+            else:
+                start = time.perf_counter()
+                masks = everything(obs.rgb, obs=obs) if getattr(everything, "accepts_obs", False) else everything(obs.rgb)
+                timing["segment_s"] = round(time.perf_counter() - start, 4)
+                draw(obs.rgb, masks).save(sp, quality=92)
+                scene = Scene(obs, masks, sam)
 
         t = (
             f"The task: {instruction}\nPicture size: {obs.rgb.shape[1]} x {obs.rgb.shape[0]} pixels\n"
@@ -501,26 +577,44 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
         t += "History:\n" + "\n".join(f"{k + 1}. {h}" for k, h in enumerate(history)) if history else "History: nothing done yet."
         t += f"\nYour last answer could not be carried out: {note}" if note else ""
         t0 = time.time()
-        a = ask("brain", BRAIN_SYSTEM, t, [pic, sp] + ([close] if close else []))
+        context = {}
+        if planner is not None:
+            scene = planner.scene(obs, [], sam)
+            context = dict(planner=planner, scene=scene, held=held, note=note, findings=findings, n=n,
+                           frame=frame, close=close)
+        a = ask("brain", BRAIN_SYSTEM, t, [pic, sp] + ([close] if close else []), **context)
         res.n_brain_calls += 1
         plan = parse_json(a.get("text", ""))
         step = dict(
-            n=n, plan=plan, raw=None if plan else a.get("text"), usd=a.get("usd"),
+            n=n, plan=plan, raw=None if plan else a.get("text"), usd=a.get("usd"), timings=timing,
             brain_s=round(time.time() - t0, 1), held=held.name if held else None,
         )
         res.steps.append(step)
-        if plan is None:
-            note, bad = "it was not valid JSON", bad + 1
+        if planner is not None:
+            step["split"] = plain(a["split"])
+            timing.update({k: val for k, val in a["split"].items() if k.endswith("_s") and isinstance(val, (float, int))})
+            if a["split"].get("requires_coordinator"):
+                res.stop_reason = "需要双臂联合调度，单臂入口未下发动作" + ("。" + a["error"] if a.get("error") else "")
+                break
+            if a.get("fatal"):
+                res.stop_reason = a["error"]
+                break
+        if not isinstance(plan, dict) or (not plan.get("beats") and plan.get("task_status") != "done"):
+            note = (a.get("error") if planner is not None else None) or "it was not valid JSON"
+            bad += 1
             continue
         beats = plan.get("beats") or []
 
-        # Final done sign-off gate: run ONE strict DeepSeek Inspector verification before exiting!
+        # Final done verification gate
         if plan.get("task_status") == "done" or not beats:
+            if final_checks >= 2 or res.n_beats == 0 or held is not None or beats:
+                res.stop_reason = "completion not verified"
+                break
             if res.n_beats > 0 and final_checks < 2 and held is None:
                 final_checks += 1
                 verify_close = close
                 oq = check_obs_quality(obs)
-                if (oq["unreliable"] or verify_close is None) and n_reobs < 3:
+                if oq["unreliable"] and n_reobs < 3:
                     cp = _active_wrist_reobserve(sim, obs, table_z, last_uv, out_dir, f"reobs_done_{final_checks}")
                     n_reobs += 1
                     step["active_reobs"] = dict(trigger="final_verify", obs_quality=oq, ok=cp is not None)
@@ -528,32 +622,32 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
                         verify_close = cp
                         close = cp
                 q_done = (
-                    f"The task: {instruction}\nThe planner believes the entire task is now complete.\n"
-                    f"Compare the initial image (before) and the current image (after"
-                    + (" + close-up" if verify_close else "")
-                    + ").\n"
-                    f"History so far:\n" + "\n".join(history[-4:]) + "\n"
-                    f"In the hand now: nothing\nVerify strictly whether ALL task goals are truly satisfied."
+                    f"The task: {instruction}\nCompare the initial image and the current image"
+                    + (" and close-up" if verify_close else "")
+                    + ". In the hand now: nothing. Independently verify ALL goals."
+                    + (f"\nCheck unresolved issues: {findings}" if findings else "")
                 )
-                v_done = parse_json(
-                    ask("inspector", INSPECT_SYSTEM, q_done, [pic0, pic] + ([verify_close] if verify_close else [])).get("text", "")
-                ) or dict(reached=True, seen="", task_done=True)
+                v_done = inspect(step, q_done + "\n" + final_evidence(), [pic0, pic] +
+                                 ([verify_close] if verify_close else []), "final_inspector")
                 step["final_verdict"] = v_done
-                if not v_done.get("task_done"):
+                if not v_done["_valid"]:
+                    res.stop_reason = "invalid or conflicting final verdict"
+                    break
+                if not v_done.get("task_done") or (planner is not None and not planner.confirmed(held, findings, v_done)):
                     findings = [str(x) for x in v_done.get("open_findings") or []]
                     msg = f"Final verification rejected done: {v_done.get('seen', '')}"
                     if v_done.get("problem"):
                         msg += f" Problem: {v_done['problem']}"
                     history.append(msg)
                     step["history"] = list(history)
-                    note, bad = "", 0
+                    note, bad = (msg, bad + 1) if planner is not None else ("", 0)
                     continue
             res.declared_done, res.stop_reason = True, "verified done"
             break
 
         try:
             beat0 = compile_beat(beats[0], scene, held)
-        except (BeatError, AttributeError, TypeError, KeyError) as e:
+        except (BeatError, ValueError, AttributeError, TypeError, KeyError) as e:
             note, bad = str(e), bad + 1
             step["compile_error"] = note
             continue
@@ -566,7 +660,11 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
                     def now(self, _obs):
                         return beat0.obj
                 beat1 = compile_beat(beats[1], scene, _ProxyHeld())
-            except Exception:
+            except Exception as exc:
+                if planner is not None:
+                    note, bad = f"lookahead: {exc}", bad + 1
+                    step["compile_error"] = note
+                    continue
                 beat1 = None
 
         lc = compile_lookahead_constraints(beat0, beat1, table_z=table_z)
@@ -587,7 +685,9 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
             last_uv = tr0["point"]
         sim.call(dict(cmd="set_caption", caption=f"beat {res.n_beats + 1} [{tspec.target_mode}]: {beat0.text[:75]}"))
         obs_before = obs
+        started = time.perf_counter()
         r = ex.run(beat0, obs, held, tag=f"{n:02d}")
+        timing["execution_s"] = round(time.perf_counter() - started, 4)
         res.n_beats += 1
         held, n, scene, before = r.held, n + 1, None, pic
         step.update(exec_log=plain(r.log), outcome=dict(ok=r.ok, kind="success" if r.ok else "failed", detail=r.text))
@@ -595,10 +695,10 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
         taudit = audit_tactile_execution(tspec, r.log, r.ok)
         step["tactile_audit"] = taudit
 
-        obs, pic = picture(n)
-        close = r.close_up or close
+        obs, pic, capture_s = picture(n)
+        timing["post_capture_s"] = capture_s
+        close = r.close_up
 
-        # Continuous Physical Monitor (<5ms, 0 tokens): decide whether VLM Inspector is needed!
         pm = evaluate_physical_beat(
             exec_ok=r.ok,
             exec_log=plain(r.log),
@@ -614,11 +714,16 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
         if taudit["warnings"]:
             line += " | TACTILE_AUDIT: " + "; ".join(taudit["warnings"])
 
-        # Gate VLM Inspector: ONLY call when physical monitor flags anomaly OR observation quality is unreliable!
-        need_inspector = bool(r.touched)  # shadow-audit physical_monitor; always call DeepSeek Inspector to measure exact error taxonomy
+        feedback = physical_feedback(step["exec_log"], taudit, pm, dry_run=preview,
+                                     held=held.name if held else None, ok=r.ok)
+        step["physical_feedback"] = feedback
+        conflicts = physical_findings(feedback)
+        step["physical_findings"] = conflicts
+        review = bool(r.log.get("review_required"))
+        need_inspector = bool(r.touched or r.ok or r.log.get("blocked"))
         if need_inspector:
             insp_close = r.close_up
-            if (oq["unreliable"] or insp_close is None) and n_reobs < 3 and held is None:
+            if not review and oq["unreliable"] and n_reobs < 3 and held is None:
                 cp = _active_wrist_reobserve(sim, obs, table_z, last_uv, out_dir, f"reobs_anom_{n:02d}")
                 n_reobs += 1
                 step["active_reobs"] = dict(trigger="anomaly_or_unreliable", reasons=pm["reasons"] + oq["reasons"], ok=cp is not None)
@@ -638,9 +743,10 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
                 f"In the hand now: {held.name if held else 'nothing'}\nYour open findings so far: "
                 f"{'; '.join(findings) or 'none'}"
             )
-            v = parse_json(
-                ask("inspector", INSPECT_SYSTEM, q, [before, pic] + ([insp_close] if insp_close else [])).get("text", "")
-            ) or dict(reached=None, seen="(no usable answer)", task_done=False)
+            receipts.append((beats[0].get("expect", ""), feedback))
+            v = inspect(step, q + inspector_prompt(feedback), [before, pic] + ([insp_close] if insp_close else []))
+            if planner is not None and conflicts and (v["reached"] or v["task_done"]):
+                v.update(_valid=False, task_done=False, reached=False, problem=" ".join(conflicts))
             step["verdict"] = v
             findings = [str(x) for x in v.get("open_findings") or []]
             line += f" | inspector: {'reached' if v.get('reached') else 'NOT reached'}. {v.get('seen', '')}"
@@ -650,207 +756,34 @@ def run_lookahead_tactile_episode(sim, ex, sam, everything, draw, ask, instructi
                 line += f" Problem: {v['problem']}"
             history.append(line)
             step["history"] = list(history)
+            if planner is not None and not planner.preview:
+                note = planner.observe(step, obs_before, obs, r, v)
+            if review:
+                res.stop_reason = "execution stopped for physical review"
+                break
+            if planner is not None and (v.get("moved_by_mistake") or not v["_valid"]):
+                res.stop_reason = ("unexpected object movement reported; review required" if v.get("moved_by_mistake")
+                                   else "missing or conflicting execution evidence; review required")
+                break
+            if planner is not None and not planner.preview:
+                if v.get("task_done"):
+                    if not planner.confirmed(held, findings, v):
+                        res.stop_reason = "completion not verified"
+                        break
+                    verify = f"The task: {instruction}\nCompare initial and current views. Verify ALL goals independently."
+                    final = inspect(step, verify + "\n" + final_evidence(), [pic0, pic], "final_inspector")
+                    step["final_verdict"] = final
+                    res.declared_done = planner.confirmed(held, findings, final)
+                    res.stop_reason = "verified done" if res.declared_done else "completion not verified"
+                    break
             if v.get("task_done") and held is None:
                 res.declared_done, res.stop_reason = True, "inspector says done"
                 break
         else:
             step["inspector_skipped"] = True
-            line += f" | monitor: physically clean (depth_chg={pm['depth_changed_frac']:.4f}, inspector skipped)"
+            line += f" | no contact confirmed (depth_chg={pm['depth_changed_frac']:.4f}, inspector skipped)"
             history.append(line)
             step["history"] = list(history)
+            if planner is not None and not planner.preview:
+                note = planner.observe(step, obs_before, obs, r, None)
     return res
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", required=True)
-    ap.add_argument("--out_root", default="/home/xchenkp/semcon_er2_v3/runs")
-    ap.add_argument("--tasks", nargs="+", required=True, help="suite:task_id[:init_id]")
-    ap.add_argument("--workers", type=int, default=2)
-    ap.add_argument("--brain_model", default="gemini-3.8-flash")
-    ap.add_argument("--inspector_model", default="gemini-3.8-flash")
-    ap.add_argument("--libero_plus", action="store_true", default=False)
-    ap.add_argument("--libero_pro2", action="store_true", default=False)
-    ap.add_argument("--video_first_n", type=int, default=999)
-    ap.add_argument("--adaptive_wrist", action="store_true", default=True)
-    ap.add_argument("--always_wrist", action="store_true", default=False)
-    ap.add_argument("--top_k_reach", type=int, default=12)
-    ap.add_argument("--max_beats", type=int, default=8)
-    ap.add_argument("--max_brain_calls", type=int, default=14)
-    args = ap.parse_args()
-
-    if args.libero_plus:
-        os.environ["MAGICK_HOME"] = "/home/xchenkp/semcon_er2_v3/magick_prefix"
-        os.environ["LD_LIBRARY_PATH"] = (
-            "/home/xchenkp/semcon_er2_v3/magick_prefix/lib:" + os.environ.get("LD_LIBRARY_PATH", "")
-        )
-        os.environ["LIBERO_CONFIG_PATH"] = "/home/xchenkp/semcon_er2_v3/libero_plus_cfg"
-
-    from semcon.scoring import score_episode
-    from semcon.stack import load_models, open_task
-    from semcon.v3.brain import Budget, check_prompts
-    from semcon.v3.executor import Executor
-    import live_eval as LE
-    from which_one import draw
-
-    assert not check_prompts(), f"task words in prompts: {check_prompts()}"
-    out = Path(args.out_root) / args.tag
-    out.mkdir(parents=True, exist_ok=True)
-    fpath = out / "episodes.jsonl"
-    flock = threading.Lock()
-
-    done = set()
-    if fpath.exists():
-        for line in fpath.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            r = json.loads(line)
-            if "error" not in r:
-                done.add((r["suite"], int(r["task_id"]), int(r["init_id"])))
-
-    jobs = []
-    for idx_j, spec in enumerate(args.tasks):
-        parts = spec.split(":")
-        s = parts[0]
-        t = int(parts[1])
-        i = int(parts[2]) if len(parts) >= 3 else 0
-        if (s, t, i) not in done:
-            jobs.append((idx_j, s, t, i))
-
-    worker_path = (HERE / "worker_libero_pro2.py") if args.libero_pro2 else ((HERE / "worker_libero_plus.py") if args.libero_plus else (HERE / "worker_std_v3.py"))
-    cam_mode = "native"
-
-    print(
-        f"[LT-V3] tag={args.tag} jobs={len(jobs)} (done={len(done)}) workers={args.workers} "
-        f"model={args.brain_model} libero_plus={args.libero_plus} top_k_reach={args.top_k_reach}",
-        flush=True,
-    )
-
-    models = load_models()
-    sam = models["grounder"].sam
-    fast_ev = FastEverything(sam, nx=32, ny=20)
-    sam_l = LE.Locked(sam, "mask")
-    tg_l = LE.Locked(models["taskgeo"], "plan")
-    tip_l = LE.Locked(models["tip"], "plan")
-
-    def everything(rgb):
-        with LE.LOCK:
-            return fast_ev(rgb)
-
-    client = ER2Client(brain_model=args.brain_model, inspector_model=args.inspector_model, timeout_s=60.0)
-
-    def one(job):
-        idx_j, s, t, i = job
-        d = out / f"{s}_t{t:04d}" / f"init{i:02d}"
-        d.mkdir(parents=True, exist_ok=True)
-        t0 = time.time()
-        sim = None
-        rec_vid = idx_j < args.video_first_n
-        row: dict[str, Any] = dict(suite=s, task_id=t, init_id=i, video=rec_vid)
-        call_log: list[dict[str, Any]] = []
-        sam_times: list[float] = []
-
-        def tracked_everything(rgb):
-            ts = time.time()
-            m = everything(rgb)
-            sam_times.append(round(time.time() - ts, 2))
-            return m
-
-        def tracked_ask(kind, system, text, images):
-            res_a = client.ask(kind, system, text, images)
-            call_log.append({
-                "kind": kind,
-                "elapsed_s": res_a.get("elapsed_s"),
-                "replan": res_a.get("replan"),
-                "thinking": res_a.get("thinking_level"),
-                "usage": res_a.get("usage"),
-                "error": res_a.get("error"),
-            })
-            return res_a
-
-        try:
-            t_init0 = time.time()
-            with LE.START:
-                sim, info = open_task(
-                    "deploy", s, t, i, d,
-                    record_video=rec_vid,
-                    cam_mode=cam_mode,
-                    worker=worker_path,
-                )
-            init_s = round(time.time() - t_init0, 2)
-            ex = Executor(sim, sam_l, tg_l, tip_l, info["table_z"], d)
-            patch_fast_executor(ex, top_k_reach=args.top_k_reach, adaptive_wrist=(not args.always_wrist))
-            bud = Budget(max_beats=args.max_beats, max_brain_calls=args.max_brain_calls)
-            res = run_lookahead_tactile_episode(
-                sim, ex, sam_l, tracked_everything, draw, tracked_ask, info["language"], info["table_z"], d, bud
-            )
-            if rec_vid:
-                sim.call(dict(cmd="save_video", filename="video.mp4"))
-            sim.finalize()
-            res.score = score_episode(sim)
-            e = res.to_dict()
-            brain_calls = [c for c in call_log if c["kind"] == "brain"]
-            insp_calls = [c for c in call_log if c["kind"] == "inspector"]
-            tmodes = [st.get("tactile_plan", {}).get("target_mode") for st in res.steps if st.get("tactile_plan")]
-            timing = {
-                "total_s": round(time.time() - t0, 1),
-                "init_s": init_s,
-                "sam_total_s": round(sum(sam_times), 2),
-                "sam_avg_s": round(sum(sam_times) / max(1, len(sam_times)), 2),
-                "brain_total_s": round(sum(c["elapsed_s"] or 0 for c in brain_calls), 2),
-                "brain_avg_s": round(sum(c["elapsed_s"] or 0 for c in brain_calls) / max(1, len(brain_calls)), 2),
-                "insp_total_s": round(sum(c["elapsed_s"] or 0 for c in insp_calls), 2),
-                "insp_avg_s": round(sum(c["elapsed_s"] or 0 for c in insp_calls) / max(1, len(insp_calls)), 2),
-                "n_replan": sum(1 for c in brain_calls if c.get("replan")),
-                "tokens_in": sum((c.get("usage") or {}).get("in", 0) for c in call_log),
-                "tokens_out": sum((c.get("usage") or {}).get("out", 0) for c in call_log),
-                "tokens_th": sum((c.get("usage") or {}).get("thoughts", 0) for c in call_log),
-                "tokens_cache_hit": sum((c.get("usage") or {}).get("cache_hit", 0) for c in call_log),
-                "insp_calls": len(insp_calls),
-                "insp_skipped": sum(1 for st in res.steps if st.get("inspector_skipped")),
-                "active_reobs": sum(1 for st in res.steps if st.get("active_reobs")),
-            }
-            e.update(row, sim_calls=dict(sim.calls), timing=timing, tactile_modes=tmodes, api_calls=call_log, total_s=timing["total_s"])
-            (d / "episode.json").write_text(json.dumps(e, indent=1, default=str), encoding="utf-8")
-            row.update(
-                task=info["language"],
-                task_name=info.get("task_name"),
-                official=bool(res.score["success_sim"]),
-                success=bool(res.score["success"]),
-                progress=res.score["progress"],
-                crush=res.score["crush"],
-                stop=res.stop_reason,
-                done=res.declared_done,
-                beats=res.n_beats,
-                calls=res.n_brain_calls,
-                tactile_modes=tmodes,
-                timing=timing,
-            )
-        except Exception as x:
-            row.update(
-                official=False,
-                success=False,
-                error=f"{type(x).__name__}: {x}"[:600],
-                trace=traceback.format_exc()[-1800:],
-            )
-        finally:
-            if sim is not None:
-                sim.close()
-
-        with flock, fpath.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, default=str) + "\n")
-        tm = row.get("timing") or {}
-        print(
-            f"[LT-V3] {s}:{t} i{i} | official={row['official']} strict={row['success']} "
-            f"prog={row.get('progress')} beats={row.get('beats')} total={tm.get('total_s')}s "
-            f"tmodes={row.get('tactile_modes')} stop={row.get('stop')} {row.get('error') or ''}",
-            flush=True,
-        )
-
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        list(pool.map(one, jobs))
-    print("[LT-V3] ALL DONE", flush=True)
-
-
-if __name__ == "__main__":
-    main()

@@ -1,0 +1,1539 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SemCon 真机具身智能 · 语音与任务进程控制台</title>
+<script>
+const DUAL_PREVIEW = false;
+const DUAL_LIVE = false;
+const DUAL_SYNC = false;
+if (DUAL_PREVIEW) {
+  document.documentElement.classList.add("dual");
+  if (DUAL_LIVE) document.documentElement.classList.add("dual-live");
+  document.title = DUAL_LIVE ? "SemCon · 双臂实机联动" : "SemCon · 双臂规划与预演";
+} else if (DUAL_SYNC) {
+  document.documentElement.classList.add("dual-sync");
+  document.title = "SemCon · 双臂分时交替三相机操控台";
+}
+</script>
+<style>
+  :root {
+    --bg: #090d16;
+    --panel: #111827;
+    --panel-2: #172033;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --emerald: #10b981;
+    --indigo: #6366f1;
+    --amber: #f59e0b;
+    --rose: #f43f5e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(circle at top left, #131c31 0%, var(--bg) 55%);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px 20px;
+    background: rgba(17, 24, 39, 0.88);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--emerald);
+    box-shadow: 0 0 12px var(--emerald);
+  }
+  .brand-dot.booting { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+  .brand-dot.running { background: var(--accent); box-shadow: 0 0 14px var(--accent); animation: pulse 1.2s infinite; }
+  .brand-dot.error { background: var(--rose); box-shadow: 0 0 12px var(--rose); }
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.25); opacity: 0.75; }
+  }
+  .brand h1 { font-size: 17px; font-weight: 700; letter-spacing: 0.3px; }
+  .telemetry-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .pill {
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+    font-variant-numeric: tabular-nums;
+  }
+  .pill strong { color: var(--accent); font-weight: 600; }
+
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 16px;
+    padding: 16px 20px;
+    max-width: 1820px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  @media (max-width: 1180px) {
+    main { grid-template-columns: 1fr; }
+  }
+  .col { display: flex; flex-direction: column; gap: 14px; }
+  .card {
+    background: rgba(17, 24, 39, 0.92);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px 16px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+  .card-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #e2e8f0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .cam-grid {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 10px;
+  }
+  .dual-sync .cam-grid {
+    grid-template-columns: 1.35fr 0.85fr 0.85fr;
+  }
+  .right-wrist-box { display: none; }
+  .dual-sync .right-wrist-box { display: flex; }
+  .cam-grid.single-front { grid-template-columns: 1fr; }
+  .cam-grid.single-front .wrist-box { display: none; }
+  .cam-box {
+    position: relative;
+    background: #05080f;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    aspect-ratio: 16 / 9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cam-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .cam-tag {
+    position: absolute;
+    top: 8px; left: 8px;
+    background: rgba(9, 13, 22, 0.78);
+    backdrop-filter: blur(6px);
+    padding: 3px 9px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    color: #e2e8f0;
+    border: 1px solid rgba(255,255,255,0.12);
+  }
+  .cam-phase-overlay {
+    position: absolute;
+    bottom: 8px; left: 8px; right: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .phase-badge {
+    background: rgba(9, 13, 22, 0.82);
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #7dd3fc;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 7px;
+  }
+  .track-toast {
+    background: rgba(16, 185, 129, 0.88);
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 7px;
+    display: none;
+  }
+
+  /* Perception & Preview Gallery */
+  .gallery-grid {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .thumb-box {
+    background: #070b13;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    overflow: hidden;
+    aspect-ratio: 16 / 10;
+    position: relative;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color 0.15s;
+  }
+  .thumb-box:hover { border-color: var(--accent); }
+  .thumb-box img { width: 100%; height: 100%; object-fit: cover; display: none; }
+  #thumbCandidates { object-fit: contain; }
+  .thumb-empty { font-size: 11.5px; color: #475569; text-align: center; padding: 8px; }
+  .thumb-label {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    background: linear-gradient(transparent, rgba(0,0,0,0.85));
+    padding: 12px 8px 5px;
+    font-size: 11px;
+    color: #cbd5e1;
+  }
+
+  /* Voice Recorder UI */
+  .voice-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .mic-btn {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 13px 16px;
+    border-radius: 11px;
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(99, 102, 241, 0.22));
+    color: #f8fafc;
+    font-size: 14.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s;
+    user-select: none;
+  }
+  .mic-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .mic-btn.recording {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.88), rgba(225, 29, 72, 0.92));
+    border-color: #fda4af;
+    box-shadow: 0 0 22px rgba(244, 63, 94, 0.55);
+    animation: recPulse 1.1s infinite;
+  }
+  .mic-btn.recognizing {
+    background: rgba(245, 158, 11, 0.25);
+    border-color: var(--amber);
+    cursor: wait;
+  }
+  @keyframes recPulse {
+    0%, 100% { box-shadow: 0 0 14px rgba(244, 63, 94, 0.45); }
+    50% { box-shadow: 0 0 26px rgba(244, 63, 94, 0.85); }
+  }
+  canvas#waveCanvas {
+    width: 115px;
+    height: 44px;
+    background: #090e1a;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+  }
+  .auto-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+  .auto-toggle label {
+    display: flex; align-items: center; gap: 6px; cursor: pointer; color: #cbd5e1;
+  }
+  .transcript-banner {
+    display: none;
+    font-size: 12.5px;
+    background: rgba(56, 189, 248, 0.1);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: #bae6fd;
+    padding: 7px 10px;
+    border-radius: 8px;
+    margin-bottom: 8px;
+    line-height: 1.45;
+  }
+  textarea#taskInput {
+    width: 100%;
+    min-height: 66px;
+    background: #090e1a;
+    border: 1px solid rgba(148, 163, 184, 0.26);
+    border-radius: 9px;
+    color: #f8fafc;
+    padding: 9px 11px;
+    font-size: 13px;
+    line-height: 1.45;
+    resize: vertical;
+    margin-bottom: 10px;
+    font-family: inherit;
+  }
+  textarea#taskInput:focus { outline: none; border-color: var(--accent); }
+
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 9px 13px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn:hover:not(:disabled) { filter: brightness(1.14); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-run { flex: 1.3; background: linear-gradient(135deg, #059669, #10b981); border-color: #34d399; color: #fff; }
+  .btn-dry { flex: 1; background: linear-gradient(135deg, #4f46e5, #6366f1); border-color: #818cf8; color: #fff; }
+  .btn-stop { flex: 1; background: linear-gradient(135deg, #dc2626, #f43f5e); border-color: #fb7185; color: #fff; }
+  .btn-sm { font-size: 12px; padding: 6px 10px; font-weight: 500; color: #cbd5e1; }
+
+  /* 6-Stage Progress Stepper */
+  .stepper {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+    margin-bottom: 11px;
+  }
+  .step-node {
+    background: #0a0f1c;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 4px;
+    text-align: center;
+    font-size: 11px;
+    color: #64748b;
+    transition: all 0.2s;
+  }
+  .step-node .num {
+    display: block;
+    font-weight: 700;
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+  .step-node.done {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #6ee7b7;
+  }
+  .step-node.active {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: var(--accent);
+    color: #e0f2fe;
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.28);
+  }
+  .stage-banner {
+    background: var(--panel-2);
+    border-left: 3px solid var(--accent);
+    padding: 8px 11px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #e2e8f0;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .beat-box {
+    background: #0b101d;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: #cbd5e1;
+  }
+  .beat-box .row { margin-bottom: 4px; }
+  .beat-box .lbl { color: var(--muted); display: inline-block; min-width: 70px; }
+  .beat-box .val { color: #f1f5f9; }
+
+  /* Live Logs */
+  .log-box {
+    background: #070b13;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    height: 225px;
+    overflow-y: auto;
+    padding: 9px 11px;
+    font-family: "Cascadia Code", Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .log-line { margin-bottom: 3px; word-break: break-word; }
+  .log-ts { color: #64748b; margin-right: 6px; }
+  .log-info { color: #cbd5e1; }
+  .log-success { color: #34d399; }
+  .log-warn { color: #fbbf24; }
+  .log-error { color: #fb7185; }
+
+  /* Lightbox Modal */
+  #modal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.86);
+    z-index: 999;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    cursor: zoom-out;
+  }
+  #modal img {
+    max-width: 95vw;
+    max-height: 92vh;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.2);
+  }
+  html:not(.dual) .dual-only, .dual .single-only { display: none !important; }
+  html:not(.dual-live) .live-only, .dual-live .preview-only { display: none !important; }
+  .dual { --left-arm: #22d3ee; --right-arm: #fbbf24; }
+  .dual .col { min-width: 0; }
+  .dual .card-header, .dual .auto-toggle { flex-wrap: wrap; gap: 6px; }
+  .dual .cam-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dual .cam-box { min-width: 0; }
+  .dual .cam-box > canvas { width: 100%; height: 100%; object-fit: contain; }
+  .dual .thumb-box img { object-fit: contain; }
+  .dual .thumb-empty { color: var(--muted); }
+  .dual .btn-stop { flex: 0 1 auto; background: #192334; color: #ffb9b9; border-color: #713b49; }
+  #liveStrip { position: sticky; top: 0; z-index: 1000; padding: 8px 20px; display: flex; align-items: center;
+    flex-wrap: wrap; gap: 8px 18px; background: #281e14; color: #fde68a; border-bottom: 1px solid #71431e; font-size: 13px; }
+  #liveStrip .btn-stop { background: #b91c1c; color: white; border-color: #f87171; font-size: 15px; }
+  #liveStrip .btn-stop:not(:disabled) { background: #ce1533; }
+  #liveStrip .live-warning { flex: 1; min-width: 145px; }
+  #liveStrip #liveStatus { color: #fff; flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+  .dual-live .btn-live { border-color: #fb923c; background: #a33a0b; color: #fff; }
+  .dual-live .btn-live:disabled { background: #382521; }
+  .live-pair { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 8px; overflow-wrap: anywhere; }
+  #liveFault { color: #fda4af; overflow-wrap: anywhere; }
+  #livePanel { margin-bottom: 10px; }
+  #liveNote { color: #fcd998; }
+  .dual .mic-btn:disabled { opacity: .5; cursor: not-allowed; }
+  .dual-note { font-size: 12px; color: var(--muted); line-height: 1.65; }
+  .dual-safe { color: #6ee7b7; border-color: #175846; background: #102831; }
+  #dualEmpty { position: absolute; text-align: center; padding: 18px; }
+  #dualEmpty[hidden] { display:none; }
+  #playPanel { min-width: 0; }
+  #playPanel:fullscreen { display: flex; flex-direction: column; justify-content: center; background: #070b13; padding: 12px; }
+  #playPanel:fullscreen .cam-box { max-height: calc(100vh - 80px); }
+  .play-controls { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+  .play-controls .btn { white-space: nowrap; padding-inline: 8px; }
+  .play-controls input { min-width: 40px; flex: 1; accent-color: var(--left-arm); cursor: pointer; }
+  #playTime { color: #cbd5e1; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .arm-left { color: var(--left-arm); }
+  .arm-right { color: var(--right-arm); }
+  .phase-row { display: grid; grid-template-columns: 54px 1fr 1fr; gap: 12px; padding: 9px 0; border-top: 1px solid var(--border); }
+  .phase-row:first-child { border: none; }
+  .phase-row strong, .phase-row small { display: block; }
+  .phase-row small { color: var(--muted); font-size: 11.5px; }
+  #dualPlan, #dualResult { overflow-wrap: anywhere; }
+  #dualResult { padding: 8px 11px; background: #121f33; margin-top: 8px; border-radius: 6px; }
+  #dualResult.pass { background: #0b2b2a; color: #6ee7b7; }
+  #dualResult.fail, .step-node.fail { background: #341928; color: #fda4af; }
+  .dual .log-box { height: 168px; }
+  .dual #assumePhoto { accent-color: var(--accent); }
+  .dual #poseOption { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+  .dual #poseOption label { font-size: 12px; }
+  @media (max-width: 1430px) and (min-width: 1181px), (max-width: 730px) {
+    .dual .cam-grid { grid-template-columns: 1fr; }
+    .dual .cam-box { width: 100%; }
+  }
+  @media (max-width: 620px) {
+    .dual main { padding: 10px; grid-template-columns: minmax(0, 1fr); }
+    .dual .card { padding: 11px; }
+    .dual .stepper { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    .dual .gallery-grid { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
+    .dual .phase-row { gap: 7px; grid-template-columns: 46px 1fr 1fr; }
+    .dual #waveCanvas { width: 65px; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span id="statusDot" class="brand-dot booting"></span>
+    <h1 class="single-only">SemCon 具身智能 · 实时双相机语音与任务进程控制台</h1>
+    <h1 class="dual-only preview-only">SemCon · 双臂规划与预演</h1>
+    <h1 class="live-only">SemCon · 双臂实机联动</h1>
+  </div>
+  <div class="telemetry-bar">
+    <span class="pill">状态: <strong id="hdrStatus">初始化中...</strong></span>
+    <span class="pill single-only">TCP: <strong id="hdrTcp">--</strong> mm</span>
+    <span class="pill single-only">夹爪开口: <strong id="hdrGrip">--</strong> mm</span>
+    <span class="pill dual-only preview-only dual-safe">仅接前相机 · 未连接电机</span>
+    <span class="pill live-only" style="color:#fcd34d">实机模式 · 逐拍确认</span>
+    <span class="pill">Brain: <strong id="hdrModel">—</strong></span>
+  </div>
+</header>
+<aside id="liveStrip" class="live-only">
+  <strong id="liveStatus" role="status">等待双臂连接状态</strong>
+  <span class="live-warning">软件停止不能代替硬件急停。遇险请立即按下硬件急停。</span>
+</aside>
+
+<main>
+  <!-- Left Column: Live Cameras + Visual Perception Strip -->
+  <section class="col">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title single-only">📹 实时双相机画面（D435i 主视角 + D405 腕部视角，运动全程不卡顿）</div>
+        <div class="card-title dual-only">实时画面与首拍预演</div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn btn-sm single-only" onclick="toggleWristView()" id="btnToggleCam">切换单/双画面</button>
+          <button class="btn btn-sm" onclick="reloadStreams()">🔄 刷新视频流</button>
+        </div>
+      </div>
+      <div class="cam-grid" id="camGrid">
+        <div class="cam-box">
+          <span class="cam-tag">前置主相机 · RealSense D435i</span>
+          <img id="imgFront" alt="" />
+          <div class="cam-phase-overlay">
+            <span class="phase-badge" id="livePhaseBadge">正在连接相机流...</span>
+            <span class="track-toast" id="liveTrackToast"></span>
+          </div>
+        </div>
+        <div class="cam-box wrist-box single-only">
+          <span class="cam-tag">左腕近距相机 · RealSense D405</span>
+          <img id="imgWrist" alt="D405 Left Wrist Live Stream" />
+        </div>
+        <div class="cam-box wrist-box right-wrist-box single-only">
+          <span class="cam-tag" style="border-color:rgba(251,191,36,0.45); color:#fde68a;">右腕近距相机 · RealSense D405</span>
+          <img id="imgWristRight" alt="D405 Right Wrist Live Stream" />
+        </div>
+        <div class="dual-only" id="playPanel">
+          <div class="cam-box">
+            <canvas id="dualCanvas" width="1280" height="720" aria-label="双臂模拟运动轨迹"></canvas>
+            <span class="cam-tag">模拟 · <span class="arm-left" id="playLeft">● 左臂</span>　<span class="arm-right" id="playRight">● 右臂</span></span>
+            <span class="dual-note" id="dualEmpty">联合检查通过后可播放首拍轨迹</span>
+          </div>
+          <div class="play-controls">
+            <button class="btn btn-sm" id="playToggle" disabled>播放</button>
+            <input id="playSeek" type="range" min="0" max="1" step="0.01" value="0" aria-label="模拟时间" disabled />
+            <span id="playTime">0.0 / 0.0 s</span>
+            <button id="playFull" class="btn btn-sm" aria-label="切换全屏预演" title="全屏预演">⛶</button>
+          </div>
+        </div>
+      </div>
+      <div class="dual-only dual-note" style="margin-top:9px" id="dualCapture">每次提交取一帧 RGB-D。预演将轨迹叠加在该帧上，现场变化请重新规划。</div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">🖼️ 当前任务视觉分割与轨迹快照（点击任意图片放大查看）</div>
+        <span style="font-size:12px; color:var(--muted);" id="runIdLabel">等待任务启动</span>
+      </div>
+      <div class="gallery-grid">
+        <div class="thumb-box" onclick="zoomThumb('thumbSeg')">
+          <img id="thumbSeg" alt="SAM 2.1 分割图" />
+          <div class="thumb-empty" id="emptySeg">运行后显示<br/>SAM 2.1 编号图</div>
+          <div class="thumb-label">① SAM 2.1 区域分割图</div>
+        </div>
+        <div class="thumb-box" onclick="zoomThumb('thumbPreview')">
+          <img id="thumbPreview" alt="3D 轨迹预演图" />
+          <div class="thumb-empty" id="emptyPreview">预演模式显示<br/>3D 夹爪与规划轨迹</div>
+          <div class="thumb-label">② 3D 抓取框与规划轨迹</div>
+        </div>
+        <div class="thumb-box single-only" onclick="zoomThumb('thumbHand')">
+          <img id="thumbHand" alt="手腕复核/局部放大图" />
+          <div class="thumb-empty" id="emptyHand">运行后显示<br/>腕部复核 / 抓取放大</div>
+          <div class="thumb-label">③ 局部放大 / 腕部近照</div>
+        </div>
+        <div class="thumb-box" id="candidateBox" style="display:none" onclick="zoomThumb('thumbCandidates')">
+          <img id="thumbCandidates" alt="当前帧的候选图册与编号" />
+          <div class="thumb-empty" id="emptyCandidates">等待目标定位</div>
+          <div class="thumb-label"><span class="single-only">④</span><span class="dual-only">③</span> 候选图册</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Right Column: Bilingual Voice Input + Real-Time Task Progress + Live Logs -->
+  <section class="col">
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">🎙️ 中/英文语音指令输入（自动结合当前相机画面对齐目标物体）</div>
+        <div style="display:flex; gap:6px;">
+            <button class="btn btn-sm single-only" id="btnEmpty" style="display:none" onclick="quickAction('confirm_empty')">确认空爪</button>
+            <button class="btn btn-sm single-only" id="btnOpen" onclick="quickAction('open')">✋ 张开夹爪</button>
+            <button class="btn btn-sm single-only" id="btnZero" onclick="quickAction('zero')">🏠 回拍照位</button>
+            <button id="btnShutdown" class="btn btn-sm" style="color:#fda4af;" onclick="confirmShutdown()">🔌 退出</button>
+        </div>
+      </div>
+
+      <div class="voice-row">
+        <button id="micBtn" class="mic-btn" onclick="toggleRecording()">
+          <span id="micIcon">🎙️</span>
+          <span id="micText">点击开始语音说话（支持中文 / 英文 / 混说）</span>
+        </button>
+        <canvas id="waveCanvas" width="115" height="44"></canvas>
+      </div>
+
+      <div class="auto-toggle">
+        <label class="single-only">
+          <input type="checkbox" id="chkAutoRun" />
+          <span>⚡ 语音识别完成后立即自动实机执行</span>
+        </label>
+        <span class="dual-only">语音识别后，可编辑指令再提交</span>
+        <span>快捷键: <strong>Alt + V</strong> 开始/结束录音</span>
+      </div>
+
+      <div id="transcriptBanner" class="transcript-banner"></div>
+
+      <textarea id="taskInput" placeholder="可直接语音输入，也可在此直接打字输入中文或英文任务指令，例如：&#10;• 先把中间深绿色的盒子叠到右边浅绿盒子上，再把两个盒子分别放进左边的白盒子里&#10;• put the light green mints tin on the right into the open white box on the left"></textarea>
+
+      <div id="poseOption" class="dual-only preview-only auto-toggle">
+        <label><input type="checkbox" id="assumePhoto" autocomplete="off">现场两臂均在拍照位且夹爪全开，剔除对应机械臂点云</label>
+        <div class="dual-note">不确定时请勿勾选。模拟从双臂拍照位、空爪开始，不读取实际关节位置。</div>
+      </div>
+      <div id="livePanel" class="live-only beat-box">
+        <div class="live-pair">
+          <span class="arm-left" id="leftFeedback">左臂 · 等待反馈</span>
+          <span class="arm-right" id="rightFeedback">右臂 · 等待反馈</span>
+        </div>
+        <div id="liveNote">连接后按双臂实测姿态规划。每拍需重新规划、核对预演并手动确认。</div>
+        <div id="liveFault" role="alert"></div>
+      </div>
+      <div class="btn-row">
+        <button id="btnRunReal" class="btn btn-run single-only" onclick="submitTask(false)" disabled>▶️ 立即实机执行</button>
+        <button id="btnDualProbe" class="btn live-only" onclick="probeDualBuses()" disabled>🔍 检测双臂在线</button>
+        <button id="btnDualConnect" class="btn live-only" onclick="dualLiveAction('connect')" disabled>连接并使能双臂</button>
+        <button id="btnDualReset" class="btn live-only" style="display:none; border-color:#f59e0b; color:#fde68a;" onclick="dualLiveAction('reset_fault')">🔄 已核查现场 · 解除故障锁</button>
+        <button id="btnRunDry" class="btn btn-dry" onclick="submitTask(true)" disabled>🧪 仅预演 (不动机械臂)</button>
+        <button id="btnDualExecute" class="btn btn-live live-only" onclick="dualLiveAction('execute')" disabled>实机执行本拍</button>
+        <button id="btnStop" class="btn btn-stop" onclick="stopTask()" disabled>🛑 停止任务</button>
+      </div>
+    </div>
+
+    <!-- Real-Time Task Progress Card -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title single-only">📊 当前任务实时进程</div>
+        <div class="card-title dual-only">Gemini 双臂节拍</div>
+        <span class="pill" id="beatCounterPill">步数: <strong>0 / 8</strong> · 耗时: <strong id="elapsedLabel">0.0s</strong></span>
+      </div>
+
+      <div class="stepper" id="stepper">
+        <div class="step-node" data-idx="1"><span class="num">①</span>拍照分割</div>
+        <div class="step-node" data-idx="2"><span class="num">②</span>Brain规划</div>
+        <div class="step-node" data-idx="3"><span class="num">③</span>抓取/逆解</div>
+        <div class="step-node" data-idx="4"><span class="num">④</span>运动&跟抓</div>
+        <div class="step-node" data-idx="5"><span class="num">⑤</span>闭环核验</div>
+        <div class="step-node" data-idx="6"><span class="num">⑥</span>任务完成</div>
+      </div>
+
+      <div class="stage-banner">
+        <span id="stageLabel">正在连接后台常驻服务...</span>
+      </div>
+
+      <div class="beat-box dual-only">
+        <div id="dualTask">等待输入指令</div>
+        <div id="dualPlan"></div>
+        <div id="dualResult" aria-live="polite">仅校验第一拍的运动轨迹，后续节拍需新观测。</div>
+      </div>
+      <div class="beat-box single-only" id="beatDetailBox">
+        <div class="row"><span class="lbl">执行指令:</span> <span class="val" id="bdTask">尚未开始</span></div>
+        <div class="row"><span class="lbl">画面理解:</span> <span class="val" id="bdSeen">--</span></div>
+        <div class="row"><span class="lbl">当前目标:</span> <span class="val" id="bdObj">--</span></div>
+        <div class="row"><span class="lbl">本步动作:</span> <span class="val" id="bdWhy">--</span></div>
+        <div class="row"><span class="lbl">闭环核验:</span> <span class="val" id="bdVerdict">--</span></div>
+      </div>
+    </div>
+
+    <!-- Scrolling Real-Time Execution Log -->
+    <div class="card" style="flex:1; display:flex; flex-direction:column;">
+      <div class="card-header">
+        <div class="card-title single-only">📜 实时执行日志与耗时明细</div>
+        <div class="card-title dual-only preview-only">规划日志与耗时</div>
+        <div class="card-title live-only">规划与实机执行日志</div>
+        <span class="single-only" style="font-size:11.5px; color:var(--muted);">含相对坐标缓存与动态跟抓记录</span>
+      </div>
+      <div class="log-box" id="logBox"></div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" onclick="this.style.display='none'">
+  <img id="modalImg" src="" alt="放大预览" />
+</div>
+
+<script>
+let streamPort = 8766;
+let rightStreamPort = 8767;
+let streamsAttached = false;
+if (DUAL_SYNC) {
+  const h1 = document.querySelector("header h1.single-only");
+  if (h1) h1.textContent = "SemCon 具身智能 · 双臂分时交替三相机语音与任务进程控制台";
+  const bRun = document.getElementById("btnRunReal");
+  if (bRun) bRun.textContent = "▶️ 立即双臂分时执行";
+  const bOpen = document.getElementById("btnOpen");
+  if (bOpen) bOpen.textContent = "✋ 双臂张爪";
+  const bZero = document.getElementById("btnZero");
+  if (bZero) bZero.textContent = "🏠 双臂回拍照位";
+}
+let lastLogSig = "";
+let lastZhSummary = "";
+let lastGroundedEn = "";
+let recognizing = false;
+let voiceRequest = 0;
+let modeReady = false;
+let polling = false;
+const byId = id => document.getElementById(id);
+let liveState = null;
+let liveSession = "";
+let liveRequest = "";
+let consumedTicket = "";
+let livePlanEdited = false;
+let livePlanId = "";
+
+// Preview uses the projection of the synchronized, validated trajectory on its own planning frame.
+let playback = null;
+let playbackKey = "";
+let playClock = 0;
+let playTimer = 0;
+const armColors = { left: "#22d3ee", right: "#fbbf24" };
+const armNames = { left: "左臂", right: "右臂" };
+const motions = { lift:"上抬", place_on:"放到", place_inside:"放入", insert:"插入", push:"推", pull:"拉",
+                  slide:"滑动", wipe:"擦拭", turn:"转动", open:"打开", close:"关闭" };
+const contacts = { two_finger:"夹取", keep:"继续夹持", fingertip:"指尖接触" };
+
+function stopPlayback() {
+  cancelAnimationFrame(playTimer);
+  playTimer = 0;
+  byId("playToggle").textContent = playback && playClock >= playback.duration_s ? "重播" : "播放";
+}
+
+function drawAt(seconds) {
+  if (!playback) return;
+  const { frames, duration_s, scene } = playback;
+  playClock = Math.min(seconds, duration_s);
+  const canvas = byId("dualCanvas");
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(scene, 0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "rgba(4,10,24,.24)";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.lineJoin = ctx.lineCap = "round";
+  const idx = frames.findIndex(f => f.time_s >= playClock);
+  const next = frames[idx < 0 ? frames.length - 1 : idx];
+  const prev = idx > 0 ? frames[idx-1] : next;
+  const w = next === prev ? 1 : (playClock - prev.time_s) / (next.time_s - prev.time_s);
+  function point(a, b) {
+    if (!a || !b) return w === 1 ? b : a;
+    return [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w];
+  }
+  function line(points, color, width) {
+    ctx.beginPath();
+    let open = false;
+    for (const xy of points) {
+      if (!xy) { open = false; continue; }
+      if (open) ctx.lineTo(...xy); else ctx.moveTo(...xy);
+      open = true;
+    }
+    ctx.strokeStyle = "#091020bf";
+    ctx.lineWidth = width + 4;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+  for (const side of ["left", "right"]) {
+    const color = armColors[side];
+    const a = prev[side], b = next[side];
+    const gap = a.gap_mm + (b.gap_mm - a.gap_mm) * w;
+    byId(side === "left" ? "playLeft" : "playRight").textContent = "● " + armNames[side]
+      + (Number.isFinite(gap) ? " " + gap.toFixed(1) + " mm" : "");
+    const track = frames.map(f => f[side].tcp);
+    ctx.setLineDash([9, 12]);
+    line(track, color + "e6", 5);
+    ctx.setLineDash([]);
+    const tcp = point(a.tcp, b.tcp);
+    line([...track.slice(0, idx < 0 ? frames.length : idx), tcp], color, 6);
+    const joints = a.joints.map((p,i) => point(p, b.joints[i]));
+    line(joints, color, 10);
+    line(a.gripper.map((p,i) => point(p, b.gripper[i])), color, 9);
+    for (const xy of [...joints, tcp]) {
+      if (!xy) continue;
+      ctx.beginPath();
+      ctx.arc(...xy, xy === tcp ? 10 : 7, 0, 2 * Math.PI);
+      ctx.fillStyle = xy === tcp ? "#fff" : "#07111e";
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  }
+  byId("playSeek").value = playClock;
+  byId("playTime").textContent = playClock.toFixed(1) + " / " + duration_s.toFixed(1) + " s";
+}
+
+function togglePlayback() {
+  if (!playback || playTimer) return stopPlayback();
+  if (playClock >= playback.duration_s) drawAt(0);
+  const start = performance.now() - playClock * 1000;
+  byId("playToggle").textContent = "暂停";
+  function tick(now) {
+    drawAt(Math.max(0, now - start) / 1000);
+    if (playClock >= playback.duration_s) stopPlayback();
+    else playTimer = requestAnimationFrame(tick);
+  }
+  playTimer = requestAnimationFrame(tick);
+}
+
+async function loadPlayback(imgs, d, runId) {
+  const key = d.ok === true && imgs.scene && imgs.playback ? runId + "|" + imgs.playback.split("?")[0] : "";
+  const empty = byId("dualEmpty");
+  if (!key) empty.textContent = d.ok === false ? "当前方案未通过检查，未生成可播放轨迹" : "联合检查通过后可播放首拍轨迹";
+  if (key === playbackKey) return;
+  playbackKey = key;
+  playback = null;
+  stopPlayback();
+  const canvas = byId("dualCanvas");
+  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  byId("playSeek").disabled = byId("playToggle").disabled = true;
+  byId("playLeft").textContent = "● 左臂";
+  byId("playRight").textContent = "● 右臂";
+  byId("playSeek").value = 0;
+  byId("playTime").textContent = "0.0 / 0.0 s";
+  empty.hidden = false;
+  if (!key) return;
+  empty.textContent = "正在加载模拟轨迹…";
+  try {
+    const scene = new Image();
+    scene.src = imgs.scene;
+    const [response] = await Promise.all([fetch(imgs.playback), scene.decode()]);
+    if (!response.ok) throw Error("trajectory fetch failed");
+    const data = await response.json();
+    if (key !== playbackKey) return;
+    if (!data.frames?.length || scene.naturalWidth !== data.width || scene.naturalHeight !== data.height)
+      throw Error("invalid scene or projection");
+    canvas.width = data.width;
+    canvas.height = data.height;
+    byId("playSeek").max = data.duration_s;
+    playback = {...data, scene};
+    drawAt(0);
+    empty.hidden = true;
+    byId("playSeek").disabled = byId("playToggle").disabled = !data.duration_s;
+    if (data.duration_s && !matchMedia("(prefers-reduced-motion: reduce)").matches) togglePlayback();
+  } catch (e) {
+    if (key === playbackKey) empty.textContent = "轨迹载入失败，请刷新页面重试";
+  }
+}
+
+function dualSummary(st) {
+  const d = st.dual || {}, j = d.joint || {};
+  byId("dualTask").textContent = st.english_task || st.user_input || "等待输入指令";
+  const capturedAt = new Date(d.captured_at);
+  const clock = Number.isFinite(capturedAt.getTime()) ? capturedAt.toLocaleTimeString("zh-CN", {hour12:false}) : d.captured_at;
+  byId("dualCapture").textContent = (d.captured_at ? "本次取帧 " + clock
+    + (DUAL_LIVE ? " · 实测双臂姿态" : d.assume_photo ? " · 已按拍照位剔除双臂点云" : " · 保留现场点云") + "。 " : "")
+    + "轨迹叠加于提交时的 RGB-D 快照。现场变化后请重新规划。";
+  const box = byId("dualPlan");
+  const sig = JSON.stringify(d.phases || []);
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.replaceChildren();
+    function add(parent, tag, text, cls="") {
+      const el = document.createElement(tag);
+      el.className = cls;
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    }
+    for (const phase of d.phases || []) {
+      const row = add(box,"div","","phase-row");
+      const id = add(row,"div","第 " + phase.phase + " 拍");
+      add(id,"small",phase.coordination === "coupled" ? "联动" : "独立");
+      if (phase.phase > 1) add(id,"small","待观测");
+      for (const side of ["left", "right"]) {
+        const b = phase.actions?.[side];
+        const col = add(row,"div","");
+        add(col,"strong",armNames[side] + (b ? " · " + (contacts[b.contact] || b.contact) : " · 等待"),"arm-" + side);
+        if (!b) continue;
+        const motion = b.motion || {};
+        add(col,"div",[b.object,motions[motion.kind] || motion.kind,motion.destination].filter(Boolean).join(" "));
+        add(col,"small",b.finish?.hand === "hold" ? "保持夹持" : "结束时松开");
+        if (b.until) add(col,"small",b.until);
+      }
+    }
+  }
+  const result = byId("dualResult");
+  const failure = d.ok === false;
+  result.className = d.ok === true ? "pass" : failure ? "fail" : "";
+  if (d.ok === true) {
+    result.textContent = ["首拍联合检查通过", j.duration_s != null && "模拟 " + Number(j.duration_s).toFixed(2) + " s",
+      DUAL_LIVE && j.live_joint_s != null && "预计实机关节运动 " + Number(j.live_joint_s).toFixed(1) + " s，另需夹爪和反馈等待",
+      j.samples && j.samples + " 个采样", j.checked_intervals && j.checked_intervals + " 个检查区间",
+      d.phases?.length > 1 && "后续节拍待新观测"].filter(Boolean).join(" · ");
+  } else if (failure || d.reason) {
+    result.className = "fail";
+    result.textContent = st.status === "stopped" ? "已取消预演" : j.left_part && j.right_part
+      ? "首拍发生双臂碰撞 · 左臂 " + j.left_part + " 与右臂 " + j.right_part + " · 采样点 " + j.sample
+      : "未生成轨迹 · " + (d.reason || st.last_outcome?.stop_reason || "联合检查未通过");
+  } else result.textContent = "仅校验第一拍的运动轨迹，后续节拍需新观测。";
+  loadPlayback(st.images || {}, d, st.run_id);
+}
+
+if (DUAL_PREVIEW) {
+  byId("btnRunDry").textContent = DUAL_LIVE ? "规划并预演" : "双臂规划与预演";
+  byId("btnRunDry").disabled = byId("micBtn").disabled = true;
+  byId("btnStop").textContent = "取消规划";
+  byId("playToggle").onclick = togglePlayback;
+  byId("playSeek").oninput = e => { drawAt(Number(e.target.value)); stopPlayback(); };
+  byId("playFull").onclick = () => document.fullscreenElement ? document.exitFullscreen() : byId("playPanel").requestFullscreen();
+  byId("taskInput").placeholder = "例如，左臂和右臂分别夹起桌上的两个物体，同时抬起。也可直接描述任务，由 Gemini 安排左右臂与顺序。";
+  byId("assumePhoto").checked = false;
+  const stages = ["采集","语义与定位","抓姿逆解","联合检查","生成预演","结束"];
+  document.querySelectorAll("#stepper .step-node").forEach((el, i) => el.lastChild.textContent = stages[i]);
+}
+
+// Live controls never use the single-arm action buttons, including on stale pages.
+if (DUAL_LIVE) {
+  byId("liveStrip").appendChild(byId("btnStop"));
+  byId("btnStop").textContent = "双臂软件停止";
+  byId("taskInput").addEventListener("input", invalidateLivePlan);
+}
+
+function invalidateLivePlan() {
+  livePlanEdited = true;
+  byId("btnDualExecute").disabled = true;
+}
+
+function updateLiveControls(st) {
+  const live = st.live;
+  liveState = st;
+  const connected = live.connected === true;
+  const connecting = live.connecting || liveRequest === "connect";
+  const moving = live.executing || liveRequest === "execute";
+  const busy = !!liveRequest || connecting || moving || !["idle", "stopped"].includes(st.status);
+  const blocked = busy || !!live.fault || !st.camera_ready || recognizing || isRecording;
+  if (st.run_id !== livePlanId) {
+    livePlanEdited = false;
+    livePlanId = st.run_id;
+  }
+  const ticket = live.ticket;
+  const channels = live.channels;
+  const valid = typeof ticket === "string" && ticket && ticket !== consumedTicket
+    && st.dual?.ok === true && playback && !livePlanEdited;
+  const label = live.fault ? "双臂故障 · 请检查现场" : moving ? "双臂实机执行中" :
+    connecting ? "正在连接并使能双臂" : connected ? "双臂已连接" :
+    live.connect_error ? "双臂未连接 · 请检查电源/急停后重试" : "双臂未连接";
+  byId("liveStatus").textContent = label;
+  if (moving || connecting || live.fault) byId("hdrStatus").textContent = label;
+  byId("btnDualConnect").disabled = blocked || connected || !channels?.left || !channels?.right || channels.left === channels.right;
+  byId("btnDualConnect").textContent = connecting ? "连接中…" : connected ? "双臂已连接" :
+    live.connect_error ? "重新连接并使能双臂" : "连接并使能双臂";
+  const probeBtn = byId("btnDualProbe");
+  if (probeBtn) {
+    probeBtn.style.display = connected ? "none" : "";
+    probeBtn.disabled = blocked || connected;
+  }
+  const resetBtn = byId("btnDualReset");
+  if (resetBtn) {
+    resetBtn.style.display = (live.fault && !connecting && !moving) ? "" : "none";
+    resetBtn.disabled = !live.fault || !!liveRequest || connecting || moving || recognizing || isRecording;
+  }
+  byId("btnRunDry").disabled = blocked || !connected;
+  byId("btnDualExecute").disabled = blocked || !connected || !valid;
+  byId("btnShutdown").disabled = !!liveRequest || !!connecting || !!moving || ["running","stopping"].includes(st.status);
+  byId("btnStop").textContent = moving || connecting ? "双臂软件停止" :
+    st.status === "running" ? "取消规划" : recognizing ? "取消识别" : "双臂软件停止";
+  byId("btnStop").disabled = !(moving || connecting || ["running","stopping"].includes(st.status) || recognizing || (connected && !live.fault));
+  byId("micBtn").disabled = !isRecording && (busy || !st.camera_ready);
+  byId("taskInput").readOnly = !!busy;
+  byId("playFull").disabled = !!moving;
+  if (moving && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  byId("liveFault").textContent = live.fault || live.connect_error || "";
+  byId("liveNote").textContent = !connected ? "使能后保持当前位置，不自动回零或张爪（左臂 " +
+    (channels?.left || "未知") + "，右臂 " + (channels?.right || "未知") + "，可先点「🔍 检测双臂在线」查看两臂通电与 CAN 状态）。" :
+    moving ? "正在执行本拍。请监视实机，保持硬件急停可随时使用。" :
+    valid ? "请核对本拍预演和现场。确认执行仅对这一拍有效。" :
+    livePlanEdited ? "指令已变更，请重新规划。" :
+    "按双臂实测姿态规划。每拍需重新规划、核对预演并手动确认。";
+  for (const side of ["left","right"]) {
+    const feedback = live.feedback?.[side];
+    const pr = live.probe?.[side];
+    const gap = Number.isFinite(feedback?.gap_m) ? "开口 " + (1000 * feedback.gap_m).toFixed(1) + " mm" : "开口未知";
+    const contact = feedback?.in_contact === true ? "有接触" : feedback?.in_contact === false ? "未接触" : "接触未知";
+    const object = live.held?.[side];
+    const chTag = channels?.[side] ? " (" + channels[side].split("@")[0] + ")" : "";
+    byId(side + "Feedback").textContent = armNames[side] + chTag + " · " + (connected ?
+      [gap,contact,object ? "持物记录 " + object : "无持物记录"].join(" · ") :
+      (pr?.summary || "未检测（点击「🔍 检测双臂在线」）"));
+  }
+}
+
+let autoProbed = false;
+async function probeDualBuses() {
+  if (!DUAL_LIVE || !DUAL_PREVIEW || !modeReady || liveRequest || !liveState || !liveSession) return;
+  if (liveState.live?.connected) return;
+  liveRequest = "probe";
+  updateLiveControls(liveState);
+  try {
+    await fetch("/api/dual/probe", postOptions({session: liveSession}));
+  } catch (e) {
+  } finally {
+    liveRequest = "";
+    pollStatus();
+  }
+}
+
+async function dualLiveAction(act) {
+  if (!DUAL_LIVE || !DUAL_PREVIEW || !modeReady || liveRequest || !liveState || !["connect","execute","reset_fault"].includes(act)) return;
+  const execute = act === "execute";
+  const reset = act === "reset_fault";
+  const button = byId(execute ? "btnDualExecute" : reset ? "btnDualReset" : "btnDualConnect");
+  if (button.disabled || recognizing || isRecording || !liveSession) return;
+  const {ticket, channels, session} = liveState.live;
+  if (session !== liveSession) return;
+  const warning = execute
+    ? "将立即执行双臂实机动作，仅执行当前预演的第一拍。\n\n"
+      + "请确认已核对左右臂动作与预演轨迹，场景和物体位置没有变化，运动区域内无人，硬件急停可用。\n确认执行本拍？"
+    : reset
+    ? "请确认已在现场核查双臂状态：两臂无悬空跌落风险、夹持物已妥善支撑或空爪、24V 电源与硬件急停状态正常。\n\n"
+      + "解除故障锁将关闭当前故障会话（不自动回零、不张爪），之后可重新点击「连接并使能双臂」。确认解除故障锁？"
+    : "将连接并使能两臂电机，保持当前位置，不自动回零或张爪。\n\n"
+      + "本项目使用以下连接方式，请逐一核对现场接线和零偏。\n"
+      + "左臂 CAN  " + channels.left + "\n右臂 CAN  " + channels.right + "\n右腕 J6 零偏  −π rad\n\n"
+      + "其他项目的配置可能相反。如有不符请取消。\n确认运动区域内无人、双臂空爪、接线及零偏正确，硬件急停已检查且可用，连接并使能双臂？";
+  if (!confirm(warning)) return;
+  liveRequest = act;
+  if (execute) {
+    consumedTicket = ticket;
+    stopPlayback();
+  }
+  updateLiveControls(liveState);
+  try {
+    const payload = {confirm:true, session, ...(execute ? {ticket} : reset ? {} : {channels})};
+    const response = await fetch("/api/dual/" + act, postOptions(payload));
+    const result = await response.json();
+    if (!response.ok || !result.ok) alert(result.message || result.error || "请求未通过，请检查实机状态");
+  } catch (e) {
+    byId("liveStatus").textContent = "实机状态未知，请检查现场";
+    byId("liveFault").textContent = "请求结果未知，请核查实机，勿重复下发。";
+  } finally {
+    liveRequest = "";
+    pollStatus();
+  }
+}
+
+// ---------------- Camera Streams & Telemetry ----------------
+function attachStreams(port) {
+  if (!modeReady) return;
+  streamPort = port || streamPort;
+  const ts = Date.now();
+  const f = document.getElementById("imgFront");
+  if (DUAL_PREVIEW) {
+    streamsAttached = true;
+    f.onload = () => byId("livePhaseBadge").textContent = "实时前视";
+    f.onerror = () => {
+      byId("livePhaseBadge").textContent = "相机流中断";
+      setTimeout(() => { streamsAttached = false; }, 2000);
+    };
+    f.src = "/api/dual/front.mjpg?t=" + ts;
+    return;
+  }
+  const w = document.getElementById("imgWrist");
+  f.src = `http://127.0.0.1:${streamPort}/mjpeg/front?t=${ts}`;
+  w.src = `http://127.0.0.1:${streamPort}/mjpeg/wrist?t=${ts}`;
+  if (DUAL_SYNC) {
+    const wr = document.getElementById("imgWristRight");
+    if (wr) wr.src = `http://127.0.0.1:${rightStreamPort}/mjpeg/wrist?t=${ts}`;
+  }
+  streamsAttached = true;
+}
+function reloadStreams() { attachStreams(streamPort); }
+function toggleWristView() {
+  document.getElementById("camGrid").classList.toggle("single-front");
+}
+function zoomThumb(id) {
+  const im = document.getElementById(id);
+  if (im && im.src && im.style.display !== "none") {
+    document.getElementById("modalImg").src = im.src;
+    document.getElementById("modal").style.display = "flex";
+  }
+}
+
+async function pollWorkerTelemetry() {
+  if (DUAL_PREVIEW || !modeReady) return;
+  try {
+    const r = await fetch(`http://127.0.0.1:${streamPort}/telemetry.json`, { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!streamsAttached) attachStreams(streamPort);
+    if (DUAL_SYNC) {
+      let rg = "--";
+      let rPhase = "";
+      try {
+        const rr = await fetch(`http://127.0.0.1:${rightStreamPort}/telemetry.json`, { cache: "no-store" });
+        if (rr.ok) {
+          const dr = await rr.json();
+          if (dr.gripper_mm !== undefined) rg = dr.gripper_mm.toFixed(1);
+          if (dr.live_phase) rPhase = dr.live_phase;
+        }
+      } catch (e) {}
+      if (d.tcp_mm) document.getElementById("hdrTcp").textContent = "左 " + d.tcp_mm.join(", ");
+      const lg = d.gripper_mm !== undefined ? d.gripper_mm.toFixed(1) : "--";
+      document.getElementById("hdrGrip").textContent = `左 ${lg} / 右 ${rg}`;
+      if (d.live_phase || rPhase) {
+        document.getElementById("livePhaseBadge").textContent = `左臂: ${d.live_phase || "待命"} ｜ 右臂: ${rPhase || "待命"}`;
+      }
+    } else {
+      if (d.tcp_mm) document.getElementById("hdrTcp").textContent = d.tcp_mm.join(", ");
+      if (d.gripper_mm !== undefined) document.getElementById("hdrGrip").textContent = d.gripper_mm.toFixed(1);
+      if (d.live_phase) document.getElementById("livePhaseBadge").textContent = "实时状态: " + d.live_phase;
+    }
+    const toast = document.getElementById("liveTrackToast");
+    if (d.track_msg) {
+      toast.style.display = "inline-block";
+      toast.textContent = "🎯 " + d.track_msg;
+    } else {
+      toast.style.display = "none";
+    }
+  } catch (e) {}
+}
+
+// ---------------- Task Status & Progress Polling ----------------
+function setThumb(imgId, emptyId, url) {
+  const im = document.getElementById(imgId);
+  const em = document.getElementById(emptyId);
+  if (url) {
+    if (im.dataset.url !== url) {
+      im.src = url;
+      im.dataset.url = url;
+    }
+    im.style.display = "block";
+    em.style.display = "none";
+  } else {
+    im.style.display = "none";
+    em.style.display = "block";
+  }
+}
+
+async function pollStatus() {
+  if (polling) return;
+  polling = true;
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    const st = await r.json();
+    if (!r.ok || !!st.dual_preview !== DUAL_PREVIEW || !!st.dual_live !== DUAL_LIVE ||
+        (DUAL_PREVIEW && !DUAL_LIVE && !st.dry_boot) || (DUAL_LIVE && (!st.live || !DUAL_PREVIEW))) {
+      throw new Error("控制台模式已变化，请刷新页面");
+    }
+    if (DUAL_LIVE) {
+      if (!st.live.session || (liveSession && st.live.session !== liveSession)) {
+        throw new Error("实机服务已变更，请刷新页面");
+      }
+      liveSession = st.live.session;
+    }
+    modeReady = true;
+    if (st.stream_port && st.stream_port !== streamPort) {
+      streamPort = st.stream_port;
+      streamsAttached = false;
+    }
+    if (st.right_stream_port && st.right_stream_port !== rightStreamPort) {
+      rightStreamPort = st.right_stream_port;
+      streamsAttached = false;
+    }
+    document.getElementById("hdrModel").textContent = st.brain_model || "—";
+    if (DUAL_PREVIEW) {
+      if (!st.camera_ready) {
+        if (streamsAttached) byId("imgFront").removeAttribute("src");
+        streamsAttached = false;
+        byId("livePhaseBadge").textContent = st.status === "booting" ? "前相机连接中" : "前相机无实时画面";
+      } else if (!streamsAttached) attachStreams();
+    }
+
+    const dot = document.getElementById("statusDot");
+    const hdrSt = document.getElementById("hdrStatus");
+    dot.className = "brand-dot " + (st.status === "running" ? "running" : (st.status === "booting" ? "booting" : (st.status === "error" ? "error" : "")));
+    const stMap = { booting: "模型与相机加载中...", idle: "常驻就绪", running: st.dry_run ? "预演规划中" : "实机执行中", stopping: "停止请求已发送", stopped: "任务已中止", review: "请检查实机并确认空爪", error: "异常", shutdown: "正在关闭" };
+    hdrSt.textContent = (st.dry_boot && !DUAL_LIVE ? "仅预演 · " : "") + (stMap[st.status] || st.status);
+
+    const busy = !["idle", "stopped"].includes(st.status) || (DUAL_PREVIEW && !st.camera_ready);
+    document.getElementById("btnEmpty").style.display = st.status === "review" ? "" : "none";
+    document.getElementById("btnOpen").disabled = (busy && st.status !== "review") || st.dry_boot || st.dry_run;
+    document.getElementById("btnZero").disabled = st.status !== "idle" || st.dry_boot || st.dry_run;
+    document.getElementById("btnRunReal").disabled = DUAL_PREVIEW || busy || !!st.dry_boot;
+    document.getElementById("chkAutoRun").disabled = DUAL_PREVIEW || !!st.dry_boot || st.status !== "idle";
+    if (DUAL_PREVIEW || st.dry_boot || ["stopping","stopped","review"].includes(st.status)) document.getElementById("chkAutoRun").checked = false;
+    document.getElementById("btnRunDry").disabled = busy || (DUAL_PREVIEW && (recognizing || isRecording));
+    byId("assumePhoto").disabled = busy;
+    if (DUAL_PREVIEW) byId("micBtn").disabled = busy && !isRecording;
+    document.getElementById("btnStop").disabled = (st.status !== "running" && !recognizing);
+
+    const elapsedVal = (["running", "stopping"].includes(st.status) ? (st.elapsed_s || 0) : (st.last_outcome ? (st.last_outcome.total_s || 0) : 0)).toFixed(1);
+    document.getElementById("stageLabel").textContent = st.stage_label || "";
+    byId("beatCounterPill").textContent = DUAL_PREVIEW
+      ? (st.dual?.attempt ? "第 " + st.dual.attempt + " 次规划 · " : "") + "耗时 " + elapsedVal + " s"
+      : "步数 " + (st.beat_idx || 0) + " / " + (st.max_beats || 8) + " · Brain " + (st.brain_calls || 0) + " · 耗时 " + elapsedVal + "s";
+    if (DUAL_PREVIEW) dualSummary(st);
+    if (DUAL_LIVE) {
+      updateLiveControls(st);
+      if (!autoProbed && st.status === "idle" && st.camera_ready && !st.live.connected && !st.live.fault) {
+        autoProbed = true;
+        setTimeout(probeDualBuses, 150);
+      }
+    }
+    byId("runIdLabel").textContent = st.run_id ? "运行目录 " + st.run_id : "等待任务启动";
+
+    // Update 6-stage stepper
+    const sIdx = st.stage_idx || 0;
+    document.querySelectorAll("#stepper .step-node").forEach(el => {
+      const k = parseInt(el.dataset.idx, 10);
+      el.classList.remove("active", "done", "fail");
+      if (DUAL_PREVIEW && st.dual?.ok === false) {
+        if (k < sIdx) el.classList.add("done");
+        if (st.status !== "stopped" && k === sIdx) el.classList.add("fail");
+      } else if (sIdx === 6) el.classList.add("done");
+      else if (k < sIdx) el.classList.add("done");
+      else if (k === sIdx) el.classList.add("active");
+    });
+
+    // Update current beat details
+    document.getElementById("bdTask").textContent = st.english_task || st.user_input || "等待输入指令";
+    if (st.current_beat) {
+      document.getElementById("bdSeen").textContent = st.current_beat.seen || "--";
+      document.getElementById("bdObj").textContent = st.current_beat.object || "--";
+      document.getElementById("bdWhy").textContent = st.current_beat.why || "--";
+    }
+    if (st.last_verdict) {
+      const ok = st.last_verdict.reached;
+      byId("bdVerdict").textContent = (ok ? "✅ 已到位" : "🔄 需继续调整") + " — " + (st.last_verdict.seen || "");
+      byId("bdVerdict").style.color = ok ? "#34d399" : "#fbbf24";
+    } else {
+      document.getElementById("bdVerdict").textContent = "--";
+    }
+
+    // Update gallery thumbnails
+    const imgs = st.images || {};
+    setThumb("thumbSeg", "emptySeg", imgs.seg);
+    setThumb("thumbPreview", "emptyPreview", imgs.preview);
+    setThumb("thumbHand", "emptyHand", imgs.zoom || imgs.hand);
+    document.getElementById("candidateBox").style.display = imgs.candidates ? "flex" : "none";
+    setThumb("thumbCandidates", "emptyCandidates", imgs.candidates);
+
+    // Update logs
+    const logs = st.logs || [];
+    const lastItem = logs.length ? logs[logs.length - 1] : null;
+    const sig = logs.length + ":" + (lastItem ? (lastItem.ts + lastItem.msg) : "");
+    if (sig !== lastLogSig) {
+      const box = document.getElementById("logBox");
+      box.replaceChildren(...logs.map(l => {
+        const row = document.createElement("div"), ts = document.createElement("span");
+        row.className = "log-line log-" + (l.level || "info");
+        ts.className = "log-ts";
+        ts.textContent = l.ts;
+        row.append(ts, l.msg);
+        return row;
+      }));
+      box.scrollTop = box.scrollHeight;
+      lastLogSig = sig;
+    }
+  } catch (e) {
+    modeReady = false;
+    byId("hdrStatus").textContent = "连接中断或模式变化，请刷新页面";
+    if (DUAL_LIVE) {
+      liveState = null;
+      byId("liveStatus").textContent = "实机状态未知，请检查现场";
+      byId("btnStop").textContent = "双臂软件停止";
+      byId("btnStop").disabled = false;
+      byId("btnDualConnect").disabled = byId("btnDualExecute").disabled = byId("btnShutdown").disabled = true;
+      if (byId("btnDualReset")) byId("btnDualReset").disabled = true;
+    }
+    if (DUAL_PREVIEW) {
+      byId("livePhaseBadge").textContent = "等待前相机恢复连接";
+      byId("imgFront").removeAttribute("src");
+      streamsAttached = false;
+      stopPlayback();
+    }
+    for (const id of ["btnOpen","btnZero","btnEmpty","btnRunReal","btnRunDry","chkAutoRun"]) byId(id).disabled = true;
+  } finally { polling = false; }
+}
+
+// ---------------- WebAudio 16kHz Mono WAV Recorder (Chinese + English) ----------------
+let audioCtx = null;
+let mediaStream = null;
+let processor = null;
+let analyser = null;
+let pcmChunks = [];
+let isRecording = false;
+let animId = null;
+
+function drawIdleWave() {
+  const c = document.getElementById("waveCanvas");
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.fillStyle = "#1e293b";
+  for (let i = 0; i < 16; i++) {
+    ctx.fillRect(6 + i * 6.6, c.height / 2 - 2, 4, 4);
+  }
+}
+drawIdleWave();
+
+function drawLiveWave() {
+  if (!isRecording || !analyser) return;
+  const c = document.getElementById("waveCanvas");
+  const ctx = c.getContext("2d");
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(data);
+  ctx.clearRect(0, 0, c.width, c.height);
+  for (let i = 0; i < 16; i++) {
+    const v = data[i * 2] / 255.0;
+    const h = Math.max(4, Math.round(v * (c.height - 6)));
+    ctx.fillStyle = v > 0.55 ? "#fb7185" : "#38bdf8";
+    ctx.fillRect(6 + i * 6.6, (c.height - h) / 2, 4, h);
+  }
+  animId = requestAnimationFrame(drawLiveWave);
+}
+
+function encodeWav16k(float32Samples, inputRate) {
+  const targetRate = 16000;
+  const ratio = inputRate / targetRate;
+  const outLen = Math.max(1, Math.floor(float32Samples.length / ratio));
+  const pcm16 = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const idx = Math.min(float32Samples.length - 1, Math.floor(i * ratio));
+    const s = Math.max(-1, Math.min(1, float32Samples[idx]));
+    pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  const buffer = new ArrayBuffer(44 + pcm16.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + pcm16.length * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, pcm16.length * 2, true);
+  for (let i = 0; i < pcm16.length; i++) view.setInt16(44 + i * 2, pcm16[i], true);
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+async function toggleRecording() {
+  if (!isRecording && (!modeReady || byId("micBtn").disabled)) return;
+  const btn = document.getElementById("micBtn");
+  if (btn.classList.contains("recognizing")) return;
+  if (!isRecording) {
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = audioCtx.createMediaStreamSource(mediaStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      pcmChunks = [];
+      processor.onaudioprocess = e => {
+        if (isRecording) pcmChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+      src.connect(analyser);
+      analyser.connect(processor);
+      processor.connect(audioCtx.destination);
+      isRecording = true;
+      btn.classList.add("recording");
+      document.getElementById("micIcon").textContent = "⏹️";
+      document.getElementById("micText").textContent = "正在倾听中... 说完点击此处完成";
+      drawLiveWave();
+    } catch (err) {
+      alert("无法访问麦克风，请确认系统已连接麦克风并允许浏览器录音权限：\n" + err);
+    }
+  } else {
+    isRecording = false;
+    if (animId) cancelAnimationFrame(animId);
+    drawIdleWave();
+    btn.classList.remove("recording");
+    btn.classList.add("recognizing");
+    document.getElementById("micIcon").textContent = "⏳";
+    document.getElementById("micText").textContent = "正在结合相机画面识别语音指令...";
+
+    const rate = audioCtx ? audioCtx.sampleRate : 48000;
+    try { processor.disconnect(); } catch (e) {}
+    try { mediaStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { audioCtx.close(); } catch (e) {}
+
+    let totalLen = 0;
+    pcmChunks.forEach(c => totalLen += c.length);
+    const merged = new Float32Array(totalLen);
+    let off = 0;
+    pcmChunks.forEach(c => { merged.set(c, off); off += c.length; });
+    const wavBlob = encodeWav16k(merged, rate);
+      const requestId = ++voiceRequest;
+      recognizing = true;
+      document.getElementById("btnStop").disabled = false;
+
+    try {
+      const fd = new FormData();
+      fd.append("audio", wavBlob, "voice.wav");
+      const resp = await fetch("/api/voice", { method: "POST", body: fd });
+      const data = await resp.json();
+        if (requestId !== voiceRequest) return;
+      const banner = document.getElementById("transcriptBanner");
+      if (data.ok) {
+        banner.style.display = "block";
+        banner.textContent = "语音原文 (" + data.elapsed_s + "s) 「" + data.transcript + "」" +
+          (data.zh_summary ? " · 视觉理解 " + data.zh_summary : "");
+        document.getElementById("taskInput").value = data.english_task || data.transcript;
+        if (DUAL_LIVE) invalidateLivePlan();
+        lastGroundedEn = data.english_task || "";
+        lastZhSummary = data.zh_summary || "";
+        if (!DUAL_PREVIEW && document.getElementById("chkAutoRun").checked && data.english_task) {
+          submitTask(false);
+        }
+      } else {
+        banner.style.display = "block";
+        banner.textContent = "⚠️ " + (data.error || "识别失败");
+      }
+    } catch (err) {
+      alert("语音上传识别出错: " + err);
+    } finally {
+        if (requestId === voiceRequest) recognizing = false;
+      btn.classList.remove("recognizing");
+      document.getElementById("micIcon").textContent = "🎙️";
+      document.getElementById("micText").textContent = "点击开始语音说话（支持中文 / 英文 / 混说）";
+    }
+  }
+}
+
+document.addEventListener("keydown", e => {
+  if (e.altKey && (e.key === "v" || e.key === "V")) {
+    e.preventDefault();
+    toggleRecording();
+  }
+});
+
+// ---------------- Task Controls ----------------
+async function submitTask(dryRun) {
+  if (!modeReady || (DUAL_PREVIEW && (!dryRun || recognizing || isRecording))) return;
+  if (DUAL_LIVE && (byId("btnRunDry").disabled || !liveState?.live?.connected || liveRequest)) return;
+  voiceRequest++;
+  recognizing = false;
+  const txt = document.getElementById("taskInput").value.trim();
+  if (!txt) {
+    alert("请先点击麦克风语音说出任务，或在输入框中输入中/英文指令！");
+    return;
+  }
+  const enTask = (txt === lastGroundedEn) ? lastGroundedEn : "";
+  if (DUAL_LIVE) {
+    liveRequest = "plan";
+    invalidateLivePlan();
+    updateLiveControls(liveState);
+  }
+  try {
+    const r = await fetch("/api/run", postOptions({
+      text: txt, english_task: enTask, zh_summary: enTask ? lastZhSummary : "", dry_run: !!dryRun,
+      ...(DUAL_PREVIEW ? {assume_photo: !DUAL_LIVE && byId("assumePhoto").checked} : {})
+    }));
+    const d = await r.json();
+    if (!d.ok) alert(d.error || d.message);
+    else if (DUAL_PREVIEW) byId("assumePhoto").checked = false;
+  } finally {
+    liveRequest = "";
+    pollStatus();
+  }
+}
+
+async function stopTask() {
+  if (DUAL_LIVE && recognizing && !liveState?.live?.executing && !liveState?.live?.connecting
+      && !["running","stopping"].includes(liveState?.status)) {
+    voiceRequest++;
+    recognizing = false;
+    pollStatus();
+    return;
+  }
+  voiceRequest++;
+  recognizing = false;
+  document.getElementById("chkAutoRun").checked = false;
+  try {
+    const r = await fetch("/api/stop", postOptions());
+    if (DUAL_LIVE && !(await r.json()).ok) byId("liveStatus").textContent = "停止未确认，请检查现场";
+  } catch (e) {
+    if (DUAL_LIVE) byId("liveStatus").textContent = "停止未确认，遇险请使用硬件急停";
+  } finally { pollStatus(); }
+}
+
+function postOptions(payload) {
+  if (!DUAL_PREVIEW && !payload) return {method:"POST"};
+  return {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({
+    ...payload, ...(DUAL_PREVIEW ? {dual_preview:true} : {}), ...(DUAL_LIVE ? {dual_live:true} : {})
+  })};
+}
+
+async function quickAction(act) {
+  if (!modeReady || (DUAL_PREVIEW && act !== "shutdown")) return;
+  if (act === "confirm_empty" && !confirm("请现场确认夹爪为空、周围可以运动。确认后解除暂停，本次确认不会移动机械臂。")) return;
+  if (act === "open" && !confirm("确认手动张开夹爪？夹持的物体可能落下。")) return;
+  if (DUAL_LIVE && (!liveSession || byId("btnShutdown").disabled)) return;
+  const r = await fetch(`/api/action/${act}`, postOptions(DUAL_LIVE ? {session:liveSession} : undefined));
+  const d = await r.json();
+  if (!d.ok) alert(d.message || d.error);
+  pollStatus();
+}
+
+function confirmShutdown() {
+  if (DUAL_LIVE && byId("btnShutdown").disabled) return;
+  if (confirm(DUAL_LIVE ? "确认关闭双臂实机服务？关闭时不回零、不张爪。关闭服务不等同于断电，请先核查夹持与支撑状态。" :
+      DUAL_PREVIEW ? "确认退出双臂预演并关闭前相机？" : "确认关闭常驻控制台？正常退出时回原位。预演、中断或未验收时不自动回原位。")) {
+    quickAction("shutdown");
+  }
+}
+
+setInterval(pollStatus, 450);
+if (!DUAL_PREVIEW) setInterval(pollWorkerTelemetry, 280);
+pollStatus();
+</script>
+</body>
+</html>

@@ -1,0 +1,90 @@
+[
+  {
+    "native": false,
+    "answer": {
+      "task_status": "in_progress",
+      "beats": [
+        {
+          "phase": 1,
+          "arm": "left",
+          "coordination": "independent",
+          "object": "green tin",
+          "region": null,
+          "contact": "two_finger",
+          "motion": {
+            "kind": "lift"
+          },
+          "finish": {
+            "hand": "hold"
+          },
+          "until": "green tin held above the table"
+        },
+        {
+          "phase": 1,
+          "arm": "right",
+          "coordination": "independent",
+          "object": "white box",
+          "region": null,
+          "contact": "two_finger",
+          "motion": {
+            "kind": "lift"
+          },
+          "finish": {
+            "hand": "hold"
+          },
+          "until": "white box held above the table"
+        }
+      ]
+    }
+  },
+  {
+    "native": true,
+    "answer": {
+      "items": [
+        {
+          "source": [
+            328,
+            403,
+            402,
+            597
+          ],
+          "target": null,
+          "constraints": {},
+          "trajectory": {
+            "kind": "line",
+            "direction": [
+              0,
+              0,
+              1
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "native": true,
+    "answer": {
+      "items": [
+        {
+          "source": [
+            460,
+            389,
+            623,
+            671
+          ],
+          "target": null,
+          "constraints": {},
+          "trajectory": {
+            "kind": "line",
+            "direction": [
+              0,
+              0,
+              1
+            ]
+          }
+        }
+      ]
+    }
+  }
+]

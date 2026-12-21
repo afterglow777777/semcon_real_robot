@@ -1,0 +1,22 @@
+[
+  {
+    "native": false,
+    "answer": {
+      "task_status": "in_progress",
+      "beats": [{
+        "object": "green mint tin",
+        "arm": "single",
+        "contact": "two_finger",
+        "motion": {"kind": "place_on", "destination": "table"},
+        "finish": {"hand": "open"},
+        "leave_behind": ["white box"],
+        "stay_off": ["container with plug"],
+        "until": "The green mint tin rests on the table outside the box."
+      }]
+    }
+  },
+  {
+    "native": true,
+    "answer": {"source": 2, "target": null, "constraints": {"l0": 1, "s0": 4}}
+  }
+]
