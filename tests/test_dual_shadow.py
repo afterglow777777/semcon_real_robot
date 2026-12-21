@@ -130,3 +130,32 @@ class SupportTest(unittest.TestCase):
         self.assertFalse(outcome.ok)
         self.assertIs(outcome.held, held)
         self.assertEqual([c.kwargs["cmd"] for c in ex.call.call_args_list], ["state_public", "set_down"])
+
+    def test_motor_estimate_ignores_midair_torque_jitter_and_seats_at_goal(self):
+        s = SessionReal.__new__(SessionReal)
+        s.dry_run = False
+        s.grip_cmd = 0.
+        s.table_z = 0.001
+        s.touch = NS(mode="motor_estimate")
+        s._weigh_stats = lambda: (2.17, .15)
+        s._arm_reset = Mock()
+        s._interrupted = s._arm_blocked = s._aborted = lambda: False
+        s.tactile = lambda: dict(contact_both=True, load_up_n=.85)
+        s.q = lambda: np.zeros(6)
+        cur = [np.eye(4)]
+        cur[0][2, 3] = 0.140
+        s.tcp_w = lambda: cur[0].copy()
+
+        def track(T, q):
+            cur[0] = T.copy()
+            return q
+
+        s.track = track
+        s._step_ctrl = Mock()
+        goal = np.eye(4)
+        goal[2, 3] = 0.040
+        receipt = s.ease_in(goal)
+        self.assertTrue(receipt["ok"])
+        self.assertNotEqual(receipt.get("event"), "early_contact")
+        self.assertLessEqual(cur[0][2, 3], goal[2, 3])
+        self.assertGreaterEqual(cur[0][2, 3], goal[2, 3] - 0.012)

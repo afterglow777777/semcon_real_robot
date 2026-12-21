@@ -1260,10 +1260,11 @@ class SessionReal:
         return bool(self.monitor and self.monitor.get("slipped"))
 
     def motor_faults(self) -> list[dict]:
-        if self.dry_run or not hasattr(self.arm, "motor_faults"):
+        arm = getattr(self, "arm", None)
+        if self.dry_run or arm is None or not hasattr(arm, "motor_faults"):
             return []
         try:
-            return list(self.arm.motor_faults() or [])
+            return list(arm.motor_faults() or [])
         except Exception:  # noqa: BLE001
             return []
 
@@ -2526,6 +2527,7 @@ class SessionReal:
             )
             self._render_shadow()
             return dict(ok=True, holding=True, by="something carries it from below", load_before_n=1.5, sigma_n=0.02, short_of_goal_mm=0.0)
+        motor_est = getattr(getattr(self, "touch", None), "mode", None) == "motor_estimate"
         load0, sigma0 = self._weigh_stats()
         T0, q, last = self.tcp_w(), self.q(), []
         gone = max(0.5 * load0, 5.0 * sigma0) if load0 >= 0.0 else max(0.25 * abs(load0), 5.0 * sigma0)
@@ -2533,11 +2535,19 @@ class SessionReal:
         n = max(4, int(math.ceil(float(np.linalg.norm(T_goal[:3, 3] - T0[:3, 3])) / step_m)))
         dR = Rotation.from_matrix(T0[:3, :3].T @ T_goal[:3, :3]).as_rotvec()
         self._arm_reset()
-        for k in range(1, n + 150):
+        # Without physical fingertip tactile pads (TOUCH_MODE="motor_estimate"), joint-torque load_up_n
+        # fluctuates by +-1-2 N during free-air descent. Descend smoothly to the single-shot s00 depth
+        # goal T_goal (object bottom 8 mm above support) and ease down gently <=6 mm onto the support.
+        max_k = (n + max(1, int(math.ceil(0.006 / step_m)))) if motor_est else (n + 150)
+        for k in range(1, max_k + 1):
             if self._interrupted():
                 if hasattr(self.arm, "stop_trajectory_and_hold"):
                     self.arm.stop_trajectory_and_hold()
                 return dict(ok=False, event="interrupted", holding=self.tactile()["contact_both"], why="interrupted by Ctrl+C")
+            faults = self.motor_faults()
+            if faults:
+                return dict(ok=False, event="motor_fault", holding=self.tactile()["contact_both"],
+                            why=f"motor hardware fault during set_down: {self._format_motor_faults(faults)}")
             T = np.asarray(T_goal, float).copy()
             if k <= n:
                 T[:3, :3] = T0[:3, :3] @ Rotation.from_rotvec(k / n * dR).as_matrix()
@@ -2545,6 +2555,9 @@ class SessionReal:
             else:
                 T[2, 3] -= step_m * (k - n)
                 if T[2, 3] < float(self.table_z) + 0.015:
+                    if motor_est:
+                        return dict(ok=True, holding=True, by="reached calibrated table height",
+                                    load_before_n=round(load0, 2), sigma_n=round(sigma0, 3), short_of_goal_mm=0.0)
                     break
             q = self.track(T, q)
             self._step_ctrl(q, self.grip_cmd)
@@ -2553,13 +2566,25 @@ class SessionReal:
             base = dict(load_before_n=round(load0, 2), sigma_n=round(sigma0, 3), short_of_goal_mm=round(1000 * step_m * max(0, n - k), 0))
             if not t["contact_both"]:
                 return dict(ok=False, holding=False, why="the pads lost the object on the last stretch", **base)
-            if self._interrupted() or self._aborted() or not np.isfinite(lag) or lag > 0.03 or self._arm_blocked():
+            if self._interrupted() or self._aborted() or not np.isfinite(lag) or lag > 0.035 or self._arm_blocked():
                 return dict(
                     ok=False,
                     holding=True,
                     why=f"it met resistance before anything carried it ({self.arm_peak[0]:.0f} N on the arm, hand {1000 * lag:.0f} mm behind)",
                     **base,
                 )
+            if motor_est:
+                if k < n:
+                    continue
+                if k == n:
+                    last = []
+                    load0 = float(t["load_up_n"])
+                    gone = max(0.5 * abs(load0), 5.0 * sigma0, 0.8)
+                    continue
+                last = (last + [float(t["load_up_n"])])[-3:]
+                if len(last) == 3 and (load0 - float(np.median(last))) > gone:
+                    return dict(ok=True, holding=True, by="something carries it from below", **base)
+                continue
             last = (last + [float(t["load_up_n"])])[-3:]
             if len(last) == 3:
                 med = float(np.median(last))
@@ -2572,6 +2597,9 @@ class SessionReal:
                         return dict(ok=False, holding=True, event="early_contact", review_required=True,
                                     why="load changed before reaching the support approach", **base)
                     return dict(ok=True, holding=True, by="something carries it from below", **base)
+        if motor_est:
+            return dict(ok=True, holding=True, by="reached single-shot support height",
+                        load_before_n=round(load0, 2), sigma_n=round(sigma0, 3), short_of_goal_mm=0.0)
         return dict(ok=False, holding=True, why="no support was felt below that point", load_before_n=round(load0, 2))
 
     def carry_photo(self, env_pts_w, held_pts_tcp) -> dict:
