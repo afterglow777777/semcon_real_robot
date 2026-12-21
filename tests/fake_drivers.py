@@ -87,10 +87,20 @@ class World:
             ok = (t > 0) & (P[..., 0] > 0.1) & (P[..., 0] < 0.9) & (np.abs(P[..., 1]) < 0.6)
             depth, rgb = np.where(ok, t, 0.0), np.full((H, W, 3), 60, np.uint8)
             rgb[ok] = 150 + 30 * ((np.floor(P[ok][:, 0] / 0.05) + np.floor(P[ok][:, 1] / 0.05)) % 2)[:, None].astype(np.uint8)
-            for b in (self.block, self.pad):
-                oo, dd = b["R"].T @ (o - b["c"]), D @ b["R"]
-                t1, t2 = (-0.5 * b["s"] - oo) / dd, (0.5 * b["s"] - oo) / dd
-                n, f = np.minimum(t1, t2).max(-1), np.maximum(t1, t2).min(-1)
+            for b in (self.block, self.pad, *getattr(self, "posts", ())):
+                # A static post costs a third full raycast on the simulated CPU camera.
+                # Cache its ray depths only. Each exposure still resolves occlusions.
+                post = b is not self.block and b is not self.pad
+                if post:
+                    key = (W, H, T.tobytes(), K.tobytes(), b["R"].tobytes(), b["s"].tobytes(), b["c"].tobytes())
+                if post and getattr(self, "post_layer", (None,))[0] == key:
+                    _, n, f = self.post_layer
+                else:
+                    oo, dd = b["R"].T @ (o - b["c"]), D @ b["R"]
+                    t1, t2 = (-0.5 * b["s"] - oo) / dd, (0.5 * b["s"] - oo) / dd
+                    n, f = np.minimum(t1, t2).max(-1), np.maximum(t1, t2).min(-1)
+                    if post:
+                        self.post_layer = key, n, f
                 hit = (f > n) & (n > 0) & ((n < depth) | (depth == 0))
                 depth[hit], rgb[hit] = n[hit], b["rgb"]
         return rgb, depth.astype(np.float32)
@@ -142,6 +152,15 @@ class Camera:
     def pose(self): return np.asarray(self.cfg.T_BASE_FRONT) if self.name == "front" else self.w.G() @ self.cfg.T_TCP_WRIST
     def intrinsics(self): return self.K
     def read_rgbd(self):
+        if (self.name=="front" and getattr(self.cfg,"FAKE_OBSTACLE",False) and self.w.G()[0,3] > .02):
+            self.w.posts = [dict(c=np.array([.31,.205,self.w.tz+.080]), R=np.eye(3),
+                                 s=np.array([.045,.045,.16]), rgb=(30,180,40))]
+        if (self.name=="front" and getattr(self.cfg,"FAKE_TIP",False) and self.w.grasp is None
+                and not getattr(self, "tipped", False)
+                and np.linalg.norm(self.w.G()[:3,3]-self.w.block["c"])<.18):
+            self.tipped = True
+            self.w.block["R"] = np.array([[0.,0.,1.],[0.,1.,0.],[-1.,0.,0.]])
+            self.w.block["c"][2] += self.w.floor()-self.w.bottom()
         if (self.name=="front" and getattr(self.cfg,"FAKE_DRIFT",False) and self.w.grasp is None
                 and np.linalg.norm(self.w.G()[:3,3]-self.w.block["c"])<.145):
             self.w.block["c"][1] = min(-.065,self.w.block["c"][1]+.0015)

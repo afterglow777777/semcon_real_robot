@@ -300,13 +300,25 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
         if not live:
             return contact_body(beat, obs, place, env, log, tag, False)
         from semcon_components.online_follow.hardware import start_from_obs
+        from semcon_components.online_follow.recovery import Reacquired, fresh_beat
         start_from_obs(ex, beat, obs)
         try:
-            return contact_body(beat, obs, place, env, log, tag, True)
+            try:
+                return contact_body(beat, obs, place, env, log, tag, True)
+            except Reacquired as change:
+                cap = change.result
+                log["reacquisition"] = dict(cap, previous={k: log.pop(k) for k in ("chosen", "front", "perf")})
+                obs = load_obs(cap, ex.tz)
+                beat = fresh_beat(beat, obs, cap["npz"])
+                log["query"] = dict(n_object=len(beat.obj), n_region=len(beat.region))
+                env = env_points_w(obs, exclude_t=beat.obj, focus_xy_t=None if place is None else beat.traj["point"][:2])
+                if place is not None:
+                    place = dict(place, env_pts_w=env)
+                return contact_body(beat, obs, place, env, log, tag, True, recovered=True)
         finally:
             ex.call(cmd="follow_stop")
 
-    def contact_body(beat, obs, place, env, log, tag, live):
+    def contact_body(beat, obs, place, env, log, tag, live, recovered=False):
         lim = Constraints(beat)
         t_tg0 = time.time()
         cands_front, info_front = ex.query(beat, [("front", obs, beat.region, beat.obj)], lim)
@@ -351,6 +363,8 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
         said = f"TaskGeo proposed {len(cands)} contacts ({n_by})"
         if lim.rejected:
             said += f"; your constraints ruled out {sum(lim.rejected.values())} ({lim.rejected.most_common(1)[0][0]})"
+        if recovered and (not cands or not sel["ok"]):
+            raise RuntimeError(f"reacquired but no usable grasp: {said}")
         if not cands:
             why = "; ".join(str(v["reason"] or v["rejections"]) for v in info.values() if v["reason"] or v["rejections"])
             return ex.end(False, f"{said}: no contact. {why}", None, log, env, tag, moved=False)
@@ -373,6 +387,8 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
             if pp["ok"]:
                 break
         else:
+            if recovered:
+                raise RuntimeError("reacquired but no free approach path")
             return ex.end(False, said + "; the arm finds no free path to the ones it could reach", None, log, env, tag, moved=False)
 
         c = cands[s["i"]]
@@ -386,7 +402,8 @@ def patch_fast_executor(ex, *, top_k_reach: int = 12, adaptive_wrist: bool = Tru
                 f"[{z @ D['right']:.1f}, {z @ D['forward']:.1f}, {z[2]:.1f}]"
         if s["share"] < 0.999:
             said += f"; from no contact can the arm do the whole trajectory, from this one {100 * s['share']:.0f}%"
-        opened = ex.call(cmd="open_gripper", width_m=opening(beat, c))
+        # Recovery checks the jaw sweep against the live cloud in the worker.
+        opened = dict(ok=True) if recovered else ex.call(cmd="open_gripper", width_m=opening(beat, c))
         if live and not opened.get("ok"):
             if opened.get("event")=="dry_run":
                 ex.call(cmd="follow_stop")

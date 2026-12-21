@@ -10,6 +10,7 @@ running code, the robot's own links are not checked against each other.
 from __future__ import annotations
 
 import math
+import time
 from typing import Any
 
 import numpy as np
@@ -135,19 +136,29 @@ class PureRGBDController:
         held_pts_tcp: np.ndarray | None = None,
         col_tol_mm: float = 6.0,
         max_iters: int = 280,
+        *,
+        deadline: float | None = None,
+        max_step_rad: float | None = None,
     ) -> tuple[list[np.ndarray], bool]:
+        def segment(start, end, **kwargs):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("route search budget elapsed")
+            if max_step_rad is not None:
+                kwargs["step_rad"] = min(max_step_rad, kwargs.get("step_rad", 0.10))
+            return self.segment_collision_mm(start, end, **kwargs)
+
         q_start = np.clip(np.asarray(q_start, float), self.q_lo, self.q_hi)
         q_goal = np.clip(np.asarray(q_goal, float), self.q_lo, self.q_hi)
 
-        if self.segment_collision_mm(q_start, q_goal, open_w=open_w, env_tree=env_tree,
+        if segment(q_start, q_goal, open_w=open_w, env_tree=env_tree,
                                      held_pts_tcp=held_pts_tcp, early_stop_mm=col_tol_mm) <= col_tol_mm:
             return [q_start, q_goal], True
 
         for alpha in (0.5, 0.75, 1.0):
             q_mid = (1.0 - alpha) * 0.5 * (q_start + q_goal) + alpha * self.q_photo
-            if self.segment_collision_mm(q_start, q_mid, open_w=open_w, env_tree=env_tree,
+            if segment(q_start, q_mid, open_w=open_w, env_tree=env_tree,
                                          held_pts_tcp=held_pts_tcp, early_stop_mm=col_tol_mm) <= col_tol_mm and \
-               self.segment_collision_mm(q_mid, q_goal, open_w=open_w, env_tree=env_tree,
+               segment(q_mid, q_goal, open_w=open_w, env_tree=env_tree,
                                          held_pts_tcp=held_pts_tcp, early_stop_mm=col_tol_mm) <= col_tol_mm:
                 return [q_start, q_mid, q_goal], True
 
@@ -168,7 +179,7 @@ class PureRGBDController:
                 return "reached", idx
             q_new = q_tgt if dist <= step else (q_near + (step / dist) * diff)
             q_new = np.clip(q_new, self.q_lo, self.q_hi)
-            if self.segment_collision_mm(q_near, q_new, open_w=open_w, env_tree=env_tree,
+            if segment(q_near, q_new, open_w=open_w, env_tree=env_tree,
                                          held_pts_tcp=held_pts_tcp, step_rad=0.12,
                                          early_stop_mm=col_tol_mm) <= col_tol_mm:
                 tree_q.append(q_new)
@@ -223,7 +234,7 @@ class PureRGBDController:
                 break
             i = int(self._rng.integers(0, len(path) - 2))
             j = int(self._rng.integers(i + 2, len(path)))
-            if self.segment_collision_mm(path[i], path[j], open_w=open_w, env_tree=env_tree,
+            if segment(path[i], path[j], open_w=open_w, env_tree=env_tree,
                                          held_pts_tcp=held_pts_tcp, step_rad=0.10,
                                          early_stop_mm=col_tol_mm) <= col_tol_mm:
                 path = path[:i + 1] + path[j:]

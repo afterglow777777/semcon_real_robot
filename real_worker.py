@@ -624,6 +624,10 @@ class SessionReal:
         why, full, part, t0 = Counter(), [], [], time.time()
         ptree, where = self.env_tree(place["env_pts_w"]) if place else None, None
         ranking = symmetric and self.live is not None and self.fast is not None
+        # After a change in visible surfaces the wrist may be far from Q_PHOTO.
+        # Compare both pad symmetries from the actual hold, through the same reach checks.
+        fresh = ranking and self.live.stream is not None and self.live.stream.result is not None
+        seed = self.q() if fresh else Q_PHOTO
         for ci, T in enumerate(cands_T):
             if len(full) >= (2*max_out if ranking else max_out) or time.time() - t0 > t_max:
                 why["not tried"] += len(cands_T) - ci
@@ -635,7 +639,7 @@ class SessionReal:
                     Tc[:3, :3] = Tc[:3, :3] @ np.diag([-1.0, -1.0, 1.0])
                 Tp = Tc.copy()
                 Tp[:3, 3] -= back_m * Tc[:3, 2]
-                qp, _, _ = self.solve_ik(Tp, q_seed=Q_PHOTO, max_iters=65, multi_seed=True)
+                qp, _, _ = self.solve_ik(Tp, q_seed=seed, max_iters=65, multi_seed=True)
                 qc = None if qp is None else self.solve_ik(Tc, q_seed=qp, max_iters=65)[0]
                 if qc is None or float(np.max(np.abs(qc - qp))) > 1.6:
                     reason = "the arm has no joint solution"
@@ -670,10 +674,21 @@ class SessionReal:
                     it["follow_room"] = self.fast.follow_room(Tp, Tc, qp, qc)
                 (full if it["share"] >= 0.999 else part).append(it)
                 reason = None
-                break
-            if reason:
+                if not fresh:
+                    break
+            if reason and not (fresh and any(x["i"] == ci for x in full + part)):
                 why[reason] += 1
-        if ranking:
+        if fresh:
+            def fresh_cost(item):
+                # Do not shorten a wrist turn by sliding the pads off an object's end.
+                T = np.asarray(item["T_con"])
+                along = (np.asarray(obj_pts_w) - T[:3, 3]) @ T[:3, 1]
+                lo, hi = np.quantile(along, [.05, .95])
+                edge = min(-lo, hi) < .005
+                travel = float(np.max(np.abs(np.asarray(item["q_pre"]) - seed)))
+                return travel > math.pi / 2, edge, travel, -item["follow_room"]
+            full.sort(key=fresh_cost)
+        elif ranking:
             full.sort(key=lambda item: -item["follow_room"])
         out = (full + sorted(part, key=lambda x: -x["share"]))[:max_out]
         return dict(ok=bool(out), selected=out, reasons=dict(why.most_common(6)), n_full=len(full), n_part=len(part), where=where,

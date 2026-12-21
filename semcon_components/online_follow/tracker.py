@@ -217,6 +217,7 @@ class RigidTracker:
         if f.frame_id != self.frame_id:
             raise ValueError("the look is in another frame than the first one")
         m, at, score = self.seg(f.rgb)
+        self.last_segment = m, at, score
         t1 = time.perf_counter()
         info = dict(score=round(score, 2), mask_ms=1e3 * (t1 - t0))
         if self.void:

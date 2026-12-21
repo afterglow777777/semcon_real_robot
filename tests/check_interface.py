@@ -24,6 +24,8 @@ ap.add_argument("--online_follow", action="store_true")
 ap.add_argument("--only", nargs="*")
 ap.add_argument("--out", default="")
 ap.add_argument("--drift", action="store_true", help="move the fake block during the approach")
+ap.add_argument("--tip-over", action="store_true", help="tip the block 90 degrees during approach")
+ap.add_argument("--obstacle", action="store_true", help="put a post in the initial path during transit")
 a = ap.parse_args()
 a.accelerated = a.accelerated or a.online_follow
 HERE = Path(__file__).resolve().parent
@@ -35,6 +37,8 @@ cfg.write_text((HERE / "fake_config.py").read_text(encoding="utf-8").replace("__
 if a.online_follow:
     with cfg.open("a") as cfg_file:
         print("FRONT=dict(W=640,H=360,fps=30)",file=cfg_file)
+        print("FAKE_TIP="+repr(a.tip_over),file=cfg_file)
+        print("FAKE_OBSTACLE="+repr(a.obstacle),file=cfg_file)
         print("FAKE_DRIFT="+repr(a.drift),file=cfg_file)
 os.environ["SEMCON_REAL_CONFIG"] = str(cfg)
 sys.path.insert(0, str(HERE.parent))
@@ -133,6 +137,17 @@ def episode(name, answers):
             print("    compile error:", s["compile_error"])
     print("    block now at", np.round(st["block"], 3).tolist(), "held", st["held"], "| models asked:", [(k, n) for k, n, _ in log])
     (d / "episode.json").write_text(json.dumps(res.to_dict(), indent=1, default=str), encoding="utf-8")
+    if name == "place" and a.online_follow and (a.tip_over or a.obstacle or a.drift):
+        events = [json.loads(line) for line in (d / "follow.jsonl").read_text().splitlines()]
+        assert any(step.get("outcome", {}).get("ok") for step in res.steps if step.get("outcome"))
+        assert not st["held"] and np.linalg.norm(np.array(st["block"][:2]) - [.36, .12]) < .05
+        if a.tip_over:
+            assert calls["follow_grasp"] == 2 and calls["plan_path"] >= 2
+            assert any(row["phase"] == "reseed" and row["stable_s"] >= .25 for row in events)
+        if a.obstacle:
+            assert any(row["phase"] == "reroute" and row["via"] > 0 for row in events)
+        if a.drift:
+            assert any(row.get("updates", 0) > 0 for row in events)
     return res, st
 
 
