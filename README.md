@@ -1,5 +1,7 @@
 # SemCon 真机版（reBot B601-RS + gripper_cheap + D435i + D405）
 
+**[单臂加速开关与动态跟随测试](FOLLOW.md)** · 真机程序使用 `--accelerated`。动态跟随使用独立的 `follow_preview.py`，只读相机、不下发动作。
+
 仿真评测里正在跑的闭环，换成真机硬件。上层一行没改，换掉的是最底下的 worker，以及 TaskGeo 抓取的计算方式（改到 GPU 上算，方法不变）。
 
 ```

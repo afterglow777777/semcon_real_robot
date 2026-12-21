@@ -39,28 +39,42 @@ for p in (str(Path(C.CONSPACE) / "scripts" / "semcon_v2"), C.CONSPACE, C.ER2_DIR
         sys.path.insert(0, p)
 
 
-def load_models() -> dict:
+def load_models(*, accelerated=False) -> dict:
     """semcon.stack.load_models. With config.TASKGEO_GPU its TaskGeo computes on the GPU (taskgeo_gpu.py)."""
     import os
     from conspace.sim import grounding as GR
     from semcon.stack import load_models as load
-    if getattr(C, "TASKGEO_GPU", True):
+    if accelerated or getattr(C, "TASKGEO_GPU", True):
         os.environ["TASKGEO_FROZEN_ROOT"] = str(GR.VENDOR / "pgi_parser" / "PGI14080_TaskGeo_B310_E60_v1")      # as TaskGeoGrasp sets them
         os.environ["RGI14_GEOMETRY_CONFIG"] = str(GR.VENDOR / "models" / "gripper_cheap" / "gripper.json")
         sys.path.insert(0, str(GR.VENDOR / "taskgeo_backend_pkg"))
+        if accelerated:
+            from sim_acceleration.taskgeo import ObservedPlanner, building
+            with building(voxel=getattr(C, "TASKGEO_VOXEL", None), completion=False):
+                models = load()
+            planner = models["taskgeo"].planner
+            if not isinstance(planner, ObservedPlanner) or not planner.observed_only:
+                raise RuntimeError("ObservedPlanner not installed")
+            print("[accelerated] TaskGeo GPU, observed only", flush=True)
+            return models
         import taskgeo_gpu
         taskgeo_gpu.install(getattr(C, "TASKGEO_VOXEL", None))
     return load()
 
 
-def open_real(task: str, out_dir: Path, *, dry_run: bool, record_video: bool):
+def open_real(task: str, out_dir: Path, *, dry_run: bool, record_video: bool, accelerated=False):
     """stack.open_task for the robot: start the worker, init, hand back (client, info)."""
     from semcon.simclient import SimClient
     sim = SimClient("deploy", python=sys.executable, worker=HERE / "real_worker.py")
-    r = sim.call(dict(cmd="init", out_dir=str(out_dir), language=task, record_video=record_video, dry_run=dry_run))
+    r = sim.call(dict(cmd="init", out_dir=str(out_dir), language=task, record_video=record_video, dry_run=dry_run, accelerated=accelerated))
     if not r.get("ok"):
         sim.close()
         raise RuntimeError(f"init failed: {r.get('error')}\n{r.get('trace', '')}")
+    if accelerated and not r.get("accelerated"):
+        sim.close()
+        raise RuntimeError("worker did not acknowledge acceleration")
+    if accelerated:
+        print("[accelerated] worker UFCA + FK, collision bounds. No online tracking.", flush=True)
     return sim, r
 
 
@@ -102,6 +116,7 @@ def main() -> None:
     ap.add_argument("--top_k_reach", type=int, default=12)
     ap.add_argument("--max_beats", type=int, default=8)
     ap.add_argument("--max_brain_calls", type=int, default=14)
+    ap.add_argument("--accelerated", action="store_true", help="observed-only GPU TaskGeo, nearby UFCA IK, segment bounds")
     a = ap.parse_args()
 
     root = Path(C.OUT_ROOT) / a.tag
@@ -114,13 +129,15 @@ def main() -> None:
         calls.append({k: r.get(k) for k in ("model", "elapsed_s", "replan", "thinking_level", "usage", "error")} | {"kind": kind})
         return r
 
-    models = load_models()
+    models = load_models(accelerated=a.accelerated)
     row, sim, t0 = dict(task=a.task, run=d.name, dry_run=a.dry_run, brain=a.brain_model, inspector=a.inspector_model), None, time.time()
     try:
-        sim, info = open_real(a.task, d, dry_run=a.dry_run, record_video=not (a.no_video or a.dry_run))
+        sim, info = open_real(a.task, d, dry_run=a.dry_run, record_video=not (a.no_video or a.dry_run), accelerated=a.accelerated)
         res = run_episode(sim, info, models, ask, d, max_beats=1 if a.dry_run else a.max_beats, max_brain_calls=a.max_brain_calls,
                           top_k_reach=a.top_k_reach, adaptive_wrist=not a.always_wrist)
-        row["max_pad_force_n"] = sim.call(dict(cmd="state_public")).get("max_pad_force_n")
+        state = sim.call(dict(cmd="state_public"))
+        row.update(max_pad_force_n=state.get("max_pad_force_n"), accelerated=a.accelerated,
+                   acceleration_stats=state.get("acceleration_stats"))
         if not (a.no_video or a.dry_run):
             sim.call(dict(cmd="save_video", filename="video.mp4"))
         row.update(stop=res.stop_reason, done=res.declared_done, beats=res.n_beats, calls=res.n_brain_calls)

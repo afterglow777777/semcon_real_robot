@@ -115,7 +115,7 @@ def denoise_depth(stack: list, z_min: float, z_max: float = 2.2) -> np.ndarray:
 
 
 class SessionReal:
-    def __init__(self, out_dir: str, language: str, record_video: bool = True, dry_run: bool = False, seed: int = 0):
+    def __init__(self, out_dir: str, language: str, record_video: bool = True, dry_run: bool = False, seed: int = 0, accelerated=False):
         missing = [k for k in C.NEEDED if getattr(C, k) is None]
         if missing:
             raise RuntimeError(f"config.py is not filled in: {', '.join(missing)}")
@@ -126,6 +126,10 @@ class SessionReal:
         self.T_front, self.T_tcp_wrist = np.asarray(C.T_BASE_FRONT, float), np.asarray(C.T_TCP_WRIST, float)
         self.T_wrist_tcp = np.linalg.inv(self.T_tcp_wrist)
         self.pure = PureRGBDController(MODEL, self.table_z, Q_PHOTO, seed=seed)
+        self.fast = None
+        if accelerated:
+            from sim_acceleration.real_fast import RealFast
+            self.fast = RealFast(self.pure)
         self.force_target: float | None = None
         self.force_cap: float = F_RATED
         self._f_int = 0.0
@@ -350,6 +354,10 @@ class SessionReal:
         Ts, seeds = [T], [q0]
         if symmetric_z:
             Ts.append(T @ np.diag([-1.0, -1.0, 1.0, 1.0]))
+        if self.fast is not None:
+            result = self.fast.near(Ts, q0, pos_tol, rot_tol)
+            if result is not None:
+                return result
         if multi_seed:
             seeds.append(Q_PHOTO)
             for s in (math.pi, -math.pi):
@@ -948,8 +956,8 @@ def handle(S: SessionReal | None, req: dict):
     """Command names, arguments, defaults and answers: v1, wrist and v3 `handle`."""
     cmd = req["cmd"]
     if cmd == "init":
-        s = SessionReal(req["out_dir"], req["language"], req.get("record_video", True), req.get("dry_run", False), int(req.get("seed", 0)))
-        return s, dict(ok=True, task_name=s.language, language=s.language, table_z=s.table_z, tcp=s.tcp_w().tolist(),
+        s = SessionReal(req["out_dir"], req["language"], req.get("record_video", True), req.get("dry_run", False), int(req.get("seed", 0)), accelerated=req.get("accelerated") is True)
+        return s, dict(ok=True, accelerated=s.fast is not None, task_name=s.language, language=s.language, table_z=s.table_z, tcp=s.tcp_w().tolist(),
                        camera=dict(name="d435i_720", W=C.FRONT["W"], H=C.FRONT["H"]))
     if S is None:
         return S, dict(ok=False, error="session not initialised")
@@ -961,7 +969,7 @@ def handle(S: SessionReal | None, req: dict):
         "capture": lambda: dict(ok=True, **S.capture_v1(req.get("tag", "frame")), tactile=S.tactile_public()),
         "set_caption": lambda: (setattr(S, "video_caption", str(req.get("caption", ""))), dict(ok=True))[1],
         "state_public": lambda: dict(ok=True, tcp=S.tcp_w().tolist(), q=S.q().tolist(), tactile=S.tactile_public(),
-                                     max_pad_force_n=S.max_pad_force),
+                                     max_pad_force_n=S.max_pad_force, acceleration_stats=dict(S.fast.stats) if S.fast else None),
         "open_gripper": lambda: dict(ok=True, tactile=S.open_gripper(float(req.get("width_m", 0.09)), float(req.get("seconds", 0.4)))),
         "plan_path": lambda: S.plan_path(req["q_goal"], float(req.get("open_w", 0.09)), req.get("env_pts_w"),
                                          req.get("held_pts_tcp"), req.get("avoid_pts_w"), float(req.get("col_tol_mm", 6.0))),

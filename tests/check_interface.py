@@ -19,6 +19,7 @@ UP = Path(__file__).resolve().parents[1] / "upper"
 ap.add_argument("--er2", default=str(UP / "semcon_er2_v3"))
 ap.add_argument("--conspace", default=str(UP / "conspace"))
 ap.add_argument("--real_models", action="store_true")
+ap.add_argument("--accelerated", action="store_true")
 ap.add_argument("--only", nargs="*")
 ap.add_argument("--out", default="")
 a = ap.parse_args()
@@ -100,7 +101,7 @@ def episode(name, answers):
         r = dict(seen="", task_status="done", beats=[]) if not todo else todo.pop(0)(*seen["n"], px)
         return dict(text=json.dumps(r))
 
-    sim, info = RR.open_real("test", d, dry_run=name == "dry", record_video=name != "dry")
+    sim, info = RR.open_real("test", d, dry_run=name == "dry", record_video=name != "dry", accelerated=a.accelerated)
 
     def px(p):
         z = np.load(d / sorted(f.name for f in d.glob("obs_s*.npz"))[-1])
@@ -130,7 +131,7 @@ def episode(name, answers):
 
 if a.real_models:
     import fast_v3_er2 as F
-    models = RR.load_models()
+    models = RR.load_models(accelerated=a.accelerated)
     ev = F.FastEverything(models["grounder"].sam, nx=32, ny=20)
 else:
     from types import SimpleNamespace
